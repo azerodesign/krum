@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Klien HTTP asli untuk krum-gateway (v1.2.0) — satu pintu HTTPS
+ * Klien HTTP asli untuk krum-gateway (v1.3.0) — satu pintu HTTPS
  * token-gated di VPS bot (Caddy -> 127.0.0.1:7643) buat semua lane:
  * - Muse (ketua): antrean watcher SUPERMUSEBOT
  * - jcode / opencode: bridge VM -> SSH -> VPS agent
@@ -18,7 +18,7 @@ import java.net.URL
  * - POST /task {mode,prompt} -> 202 tugas {id,status,steps,...}
  * - GET  /task/{id}       -> tugas + langkah streaming (polling)
  * - GET  /sessions        -> riwayat tugas gateway per lane
- * Auth: Authorization: Bearer <token pairing>. Token tidak pernah
+ * Auth: Authorization: Bearer <token permanen> (didapat otomatis via POST /pair {code} kode 6 angka sekali pakai). Token tidak pernah
  * di-log / masuk pesan error. Semua method blocking (background thread).
  */
 class GatewayException(message: String) : Exception(message)
@@ -65,8 +65,21 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
                 BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
             } ?: ""
             val obj = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
-            if (code == 401 || code == 403) {
-                throw GatewayException("Gateway menolak token (HTTP $code) — token pairing salah.")
+            if (code == 401) {
+                throw GatewayException(
+                    "Gateway menolak token tersimpan (HTTP 401). Kemungkinan: (1) yang tersimpan kode pairing 6 angka, bukan token permanen; " +
+                    "(2) token sudah dirotasi/diganti di server; (3) token kepotong saat ditempel. " +
+                    "Solusi paling gampang: hapus token lama di bawah, minta kode pairing baru ke Muse/bot, lalu hubungkan pakai kode itu — token baru dibuatkan otomatis."
+                )
+            }
+            if (code == 403) {
+                throw GatewayException(
+                    "Kode pairing ditolak gateway (HTTP 403): " + obj.optString("error", "kode salah/kedaluwarsa") +
+                    ". Kode cuma sekali pakai dan cepat kedaluwarsa — minta kode baru, jangan pakai kode yang sama dua kali."
+                )
+            }
+            if (code == 429) {
+                throw GatewayException("Terlalu banyak percobaan (HTTP 429). Tunggu semenit, lalu coba lagi / minta kode baru.")
             }
             if (code !in 200..299) {
                 throw GatewayException("Gateway balas HTTP $code: ${obj.optString("error", body.take(160))}")
