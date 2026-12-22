@@ -340,7 +340,8 @@ object KrumUpdater {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notif = Notification.Builder(ctx, channelId)
-            .setSmallIcon(R.drawable.ic_bolt)
+            .setSmallIcon(R.drawable.ic_krum_mark)
+            .setColor(0xFFE07A2F.toInt()) // ember-orange v1.7.0
             .setContentTitle("Krum ${release.tag} tersedia")
             .setContentText("Tap buat lihat catatan rilis dan update dari dalam app.")
             .setStyle(
