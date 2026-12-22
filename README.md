@@ -10,7 +10,7 @@ review diff, lalu approve atau reject.
 
 Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 
-> **Status v1.5.0: SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
+> **Status v1.6.0: SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
 > (satu pintu HTTPS token-gated di VPS bot): **Muse** ketua via
 > antrean watcher SUPERMUSEBOT, **jcode** + **opencode** anggota via
 > bridge VM ke VPS agent. Mode Tim penuh / Muse / jcode / opencode
@@ -23,7 +23,7 @@ Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 
 ## Download
 
-APK v1.5.0 (model picker per agent + updater dalam app): **[krum-v1.5.0.apk](https://github.com/azerodesign/krum/releases/download/v1.5.0/krum-v1.5.0.apk)**
+APK v1.6.0 (UX dirapikan + konteks Krum ke semua agent + usulan update oleh tim): **[krum-v1.6.0.apk](https://github.com/azerodesign/krum/releases/download/v1.6.0/krum-v1.6.0.apk)** — pengguna v1.5.0 bisa update dari dalam app
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
@@ -49,6 +49,34 @@ Dua mode perintah:
   satu-satu, kayak kontak biasa.
 
 ## Fitur
+
+- **Konteks Krum ke semua agent (v1.6.0)** — gateway menyuntikkan
+  preamble konteks ke SETIAP lane di jalur aslinya (Muse via antrean
+  watcher, jcode/opencode via agent-req, delegasi ketua via
+  `queue-tool agent-ask --krum`): apa itu Krum, peran agent, Muse
+  ketua, perintah dari owner Wildan lewat app (bukan WA), format
+  laporan, dan aturan update. `GET /status` melaporkan
+  `krumContext: true` + versi gateway; app menampilkannya di Tim &
+  Pairing. Sebelumnya cuma Muse yang tahu — jcode menjawab
+  "Krum yang mana?".
+- **Update oleh tim, aman (v1.6.0)** — di kartu Pembaruan (tab
+  Pairing): **Minta usulan update** mengirim tugas tim (audit +
+  usulan terprioritas, bukan rilis); **Approve & siapkan** (dengan
+  dialog konfirmasi) memerintahkan Muse menyiapkan branch/PR +
+  release **draft** dengan CI hijau. Agent dilarang (di konteks
+  gateway semua lane) push rilis publik/tag/merge main tanpa
+  persetujuan eksplisit owner; publikasi final + install selalu
+  keputusan owner lewat updater in-app. Batas jujur: ini gerbang
+  persetujuan + aturan konteks, bukan sandbox teknis buat ketua
+  (Muse memegang tooling owner di VM) — jcode/opencode di VPS agent
+  tidak memegang kredensial GitHub Krum.
+- **UX dirapikan (v1.6.0)** — chat Tugas per-mode (riwayat mode lain
+  tidak nyampur), langkah aktivitas dilipat jadi satu baris
+  expandable, header/composer ringkas (tombol lampiran mati
+  dihapus), kartu anggota di Tim bisa ditap buat chat lane-nya,
+  sesi demo disembunyikan setelah pairing, contoh diff dilipat,
+  form pairing terlipat saat sudah terhubung, banner error gateway
+  dengan Tes ulang di Tugas, ikon Tugas jadi bubble chat.
 
 - **Tim (Beranda)** — kartu anggota; status ketiga lane dari gateway
   asli (siap/kerja/offline, diperbarui tiap 15 detik).
