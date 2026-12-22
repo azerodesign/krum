@@ -100,7 +100,7 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Krum v1.3.0 — app Android buat ngendaliin tim AI barengan:
+ * Krum v1.4.0 — app Android buat ngendaliin tim AI barengan:
  * Muse ketua tim (mecah tugas + verifikasi), jcode & opencode anggota
  * yang ngerjain. User kasih perintah, tim yang jalan.
  *
@@ -111,7 +111,7 @@ import java.util.Locale
  * gateway: mode opencode direct (v1.1.0) tetap bisa, mode lain DEMO.
  * Token tersimpan terenkripsi (TokenStore), tidak ditampilkan ulang.
  *
- * v1.3.0: layar Tugas jadi chat beneran + Sesi ala daftar kontak
+ * v1.4.0: layar Tugas jadi chat beneran + Sesi ala daftar kontak
  * (pola UI OpenMausBot, Apache-2.0 — pola diambil, kode ditulis
  * sendiri, identitas Krum/Kumi dipertahankan): bubble user/agent,
  * chip aktivitas tool/status, indikator kerja + timer, composer
@@ -895,7 +895,7 @@ fun KrumApp(state: AppState) {
                 Text("Krum", color = Fg, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                 Text("Kumi memimpin, kru mengerjakan.", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
-                Chip("v1.3.0 · Muse + jcode + opencode via gateway", Amber)
+                Chip("v1.4.0 · Muse + jcode + opencode via gateway", Amber)
             }
         }
         return
@@ -1002,7 +1002,7 @@ fun TeamScreen(state: AppState) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Krum", color = Fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
-                        Chip("v1.3.0", Amber)
+                        Chip("v1.4.0", Amber)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -2412,7 +2412,7 @@ fun PairingScreen(state: AppState) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Krum v1.3.0 · com.azerostudio.krum\n" +
+                    "Krum v1.4.0 · com.azerostudio.krum\n" +
                         "Tim: Muse ketua + jcode + opencode anggota, semua lane asli via krum-gateway (HTTPS + token).\n" +
                         "Token tersimpan terenkripsi di HP ini (Android Keystore), tidak ditampilkan ulang, dan hanya dikirim sebagai basic-auth ke alamat server yang kamu isi. Transport http polos tidak terenkripsi — pakai Tailscale/tunnel/https.",
                     color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
