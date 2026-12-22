@@ -3,15 +3,19 @@ package com.azerostudio.krum
 /**
  * Antarmuka klien gateway tim AI.
  *
- * Rencana jalur asli (belum diaktifkan — pairing diparkir):
- * - jcode: gateway WebSocket port 7643 di sisi server, menerjemahkan ke
- *   harness API jcode (Unix socket jcode-api.sock, NDJSON).
- * - opencode: opencode serve (HTTP API) lewat gateway yang sama.
- * - Muse (ketua tim): bridge bot / antrean watcher yang sudah berjalan.
+ * Jalur per lane (v1.1.0):
+ * - opencode: TERHUBUNG ASLI — [OpencodeClient] HTTP ke `opencode serve`
+ *   (health/sesi/prompt_async/pesan/diff/permission), terverifikasi
+ *   melawan server asli. Lane ini tidak lewat antarmuka demo ini.
+ * - jcode: BELUM TERHUBUNG — gateway WebSocket port 7643 di sisi server
+ *   (menerjemahkan ke harness API jcode, Unix socket jcode-api.sock,
+ *   NDJSON) belum dibangun/diuji.
+ * - Muse (ketua tim): BELUM TERHUBUNG — bridge antrean watcher yang ada
+ *   internal bot, belum ada endpoint aman + auth buat HP.
  *
- * Implementasi sekarang hanya [DemoGatewayClient] (data contoh lokal).
- * Jangan klaim terhubung sebelum implementasi WebSocket benar-benar
- * terverifikasi melawan gateway asli.
+ * [DemoGatewayClient] hanya data contoh lokal buat lane yang belum
+ * terhubung. Jangan klaim terhubung sebelum terverifikasi melawan
+ * server/gateway asli.
  */
 interface GatewayClient {
     val isDemo: Boolean

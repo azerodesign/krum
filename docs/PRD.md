@@ -43,4 +43,4 @@ diff muncul → approve/reject → notif selesai.
 - VPS Hermes disk penuh; agent dipasang di VPS opencode (paling lega).
 
 
-> Catatan rename: PRD awal bernama Kumikru, kini Krum (maskot tetap Kumi). Status v1: MVP demo lokal, belum terhubung agent asli.
+> Catatan rename: PRD awal bernama Kumikru, kini Krum (maskot tetap Kumi). Status v1.0.0: MVP demo lokal. Status v1.1.0: lane opencode terhubung asli via opencode serve (health/sesi/perintah/hasil/diff/approval izin); lane Muse & jcode masih DEMO/BELUM TERHUBUNG (gateway jcode + endpoint aman bridge Muse belum dibangun). Kriteria §8 belum terpenuhi penuh: pairing asli yang terbukti baru opencode, bukan jcode; notifikasi selesai belum ada.

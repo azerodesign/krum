@@ -77,16 +77,18 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Krum v1.0.0 — app Android buat ngendaliin tim AI barengan:
+ * Krum v1.1.0 — app Android buat ngendaliin tim AI barengan:
  * Muse ketua tim (mecah tugas + verifikasi), jcode & opencode anggota
  * yang ngerjain. User kasih perintah, tim yang jalan.
  *
- * MVP ini DEMO LOKAL: belum ada lane yang terhubung beneran. Alamat
- * server + token per lane bisa disimpan lokal di layar Pairing, tapi
- * transport-nya (jcode gateway / opencode server / Muse via
- * bot-bridge) belum diimplementasikan — status selalu jujur
- * BELUM TERHUBUNG sampai pairing beneran ada. Alur tim di layar Tugas
- * adalah simulasi lokal berlabel DEMO, bukan hasil agent asli.
+ * v1.1.0: lane opencode TERHUBUNG ASLI via HTTP API `opencode serve`
+ * (health/sesi/prompt_async/pesan/diff/permission — lihat
+ * OpencodeClient.kt, terverifikasi melawan server asli). Mode Tugas
+ * "opencode" mengirim perintah beneran dan menampilkan hasil server.
+ * Lane Muse (bridge antrean) dan jcode (gateway WebSocket) BELUM
+ * TERHUBUNG: mode Tim/Muse/jcode masih simulasi lokal berlabel DEMO.
+ * Token pairing tersimpan terenkripsi (TokenStore, Android Keystore)
+ * dan tidak pernah ditampilkan ulang / di-log.
  */
 
 private val Bg = Color(0xFF090909)
@@ -143,6 +145,9 @@ data class TaskItem(
     var status: String,
     val createdAt: Long,
     val steps: MutableList<Step> = mutableStateListOf(),
+    /** true = tugas asli ke server opencode, bukan simulasi demo. */
+    val real: Boolean = false,
+    var sessionId: String? = null,
 )
 
 data class LaneSession(
@@ -172,15 +177,28 @@ class AppState(private val context: Context) {
     var claudeAddr by mutableStateOf(prefs.getString("claude_addr", "") ?: "")
     // Token TIDAK pernah dimuat balik ke UI: field selalu mulai kosong,
     // yang ditampilkan cuma status "tersimpan". Isi baru = ganti token.
+    // Di perangkat token tersimpan terenkripsi (TokenStore/Keystore).
     var claudeToken by mutableStateOf("")
-    var claudeHasToken by mutableStateOf(!prefs.getString("claude_token", "").isNullOrBlank())
+    var claudeHasToken by mutableStateOf(TokenStore.has(context, "claude"))
     var jcodeAddr by mutableStateOf(prefs.getString("jcode_addr", "") ?: "")
     var jcodeToken by mutableStateOf("")
-    var jcodeHasToken by mutableStateOf(!prefs.getString("jcode_token", "").isNullOrBlank())
+    var jcodeHasToken by mutableStateOf(TokenStore.has(context, "jcode"))
     var opencodeAddr by mutableStateOf(prefs.getString("opencode_addr", "") ?: "")
     var opencodeToken by mutableStateOf("")
-    var opencodeHasToken by mutableStateOf(!prefs.getString("opencode_token", "").isNullOrBlank())
+    var opencodeHasToken by mutableStateOf(TokenStore.has(context, "opencode"))
     var pairingSaved by mutableStateOf(false)
+
+    // --- lane opencode asli (status dari respons server, bukan tebakan) ---
+    // "belum" (belum pairing) | "cek" | "terhubung" | "gagal"
+    var ocState by mutableStateOf(if (opencodeAddr.isBlank()) "belum" else "cek")
+    var ocVersion by mutableStateOf("")
+    var ocError by mutableStateOf("")
+    val ocSessions = mutableStateListOf<OcSession>()
+    val ocDiff = mutableStateListOf<OcDiffFile>()
+    var ocDiffSessionId by mutableStateOf<String?>(null)
+    val ocPermissions = mutableStateListOf<OcPermission>()
+    var ocActiveSessionId by mutableStateOf<String?>(null)
+    @Volatile var ocPolling = false
 
     // diff demo (keputusan dicatat lokal)
     var diffDecision by mutableStateOf(prefs.getString("diff_decision", null))
@@ -192,6 +210,89 @@ class AppState(private val context: Context) {
     init {
         loadTasks()
         seedSessions()
+        if (opencodeAddr.isNotBlank()) checkOpencode()
+    }
+
+    private fun ocClient(): OpencodeClient =
+        OpencodeClient(opencodeAddr, TokenStore.read(context, "opencode"))
+
+    private fun bg(block: () -> Unit) = Thread {
+        try { block() } catch (_: Exception) { }
+    }.start()
+
+    /** Tes koneksi asli: GET /global/health dengan auth pairing. */
+    fun checkOpencode() {
+        if (opencodeAddr.isBlank()) { ocState = "belum"; return }
+        ocState = "cek"; ocError = ""
+        bg {
+            try {
+                val v = ocClient().health()
+                main.post {
+                    ocVersion = v; ocState = "terhubung"; memberStatus[2] = "siap"
+                }
+                refreshOcSessions()
+                refreshOcPermissions()
+            } catch (e: Exception) {
+                main.post {
+                    ocState = "gagal"; ocError = e.message ?: "gagal terhubung"
+                    memberStatus[2] = "offline"
+                }
+            }
+        }
+    }
+
+    fun refreshOcSessions() {
+        if (opencodeAddr.isBlank()) return
+        bg {
+            try {
+                val list = ocClient().listSessions()
+                main.post { ocSessions.clear(); ocSessions.addAll(list) }
+            } catch (e: Exception) {
+                main.post { ocError = e.message ?: "" }
+            }
+        }
+    }
+
+    fun refreshOcPermissions() {
+        if (opencodeAddr.isBlank()) return
+        bg {
+            try {
+                val list = ocClient().permissions()
+                main.post { ocPermissions.clear(); ocPermissions.addAll(list) }
+            } catch (_: Exception) { }
+        }
+    }
+
+    fun loadOcDiff(sessionId: String) {
+        bg {
+            try {
+                val list = ocClient().diff(sessionId)
+                main.post {
+                    ocDiff.clear(); ocDiff.addAll(list); ocDiffSessionId = sessionId
+                }
+            } catch (e: Exception) {
+                main.post { ocError = e.message ?: "" }
+            }
+        }
+    }
+
+    /** Approval asli: "once" = setujui sekali, "reject" = tolak. */
+    fun replyOcPermission(requestId: String, approve: Boolean) {
+        bg {
+            try {
+                ocClient().replyPermission(requestId, if (approve) "once" else "reject")
+            } catch (e: Exception) {
+                main.post { ocError = e.message ?: "" }
+            }
+            refreshOcPermissions()
+        }
+    }
+
+    fun abortOc() {
+        val sid = ocActiveSessionId ?: return
+        bg {
+            try { ocClient().abort(sid) } catch (_: Exception) { }
+        }
     }
 
     private fun now(): String =
@@ -212,21 +313,23 @@ class AppState(private val context: Context) {
     }
 
     fun savePairing() {
-        val e = prefs.edit()
+        prefs.edit()
             .putString("claude_addr", claudeAddr.trim())
             .putString("jcode_addr", jcodeAddr.trim())
             .putString("opencode_addr", opencodeAddr.trim())
-        if (claudeToken.isNotBlank()) { e.putString("claude_token", claudeToken.trim()); claudeHasToken = true }
-        if (jcodeToken.isNotBlank()) { e.putString("jcode_token", jcodeToken.trim()); jcodeHasToken = true }
-        if (opencodeToken.isNotBlank()) { e.putString("opencode_token", opencodeToken.trim()); opencodeHasToken = true }
-        e.apply()
+            .apply()
+        if (claudeToken.isNotBlank()) { TokenStore.write(context, "claude", claudeToken.trim()); claudeHasToken = true }
+        if (jcodeToken.isNotBlank()) { TokenStore.write(context, "jcode", jcodeToken.trim()); jcodeHasToken = true }
+        if (opencodeToken.isNotBlank()) { TokenStore.write(context, "opencode", opencodeToken.trim()); opencodeHasToken = true }
         // kosongkan field token setelah simpan — tidak ditampilkan ulang
         claudeToken = ""; jcodeToken = ""; opencodeToken = ""
         pairingSaved = true
+        // Langsung buktikan koneksi opencode dari respons server.
+        if (opencodeAddr.isNotBlank()) checkOpencode() else ocState = "belum"
     }
 
     fun clearToken(lane: String) {
-        prefs.edit().remove(lane + "_token").apply()
+        TokenStore.clear(context, lane)
         when (lane) {
             "claude" -> { claudeHasToken = false; claudeToken = "" }
             "jcode" -> { jcodeHasToken = false; jcodeToken = "" }
@@ -241,10 +344,15 @@ class AppState(private val context: Context) {
         else -> opencodeAddr.isNotBlank()
     }
 
-    /** Kirim perintah: jalanin simulasi alur tim lokal (DEMO). */
+    /**
+     * Kirim perintah. Mode opencode = ASLI ke server opencode serve.
+     * Mode lain masih simulasi lokal berlabel DEMO (lane Muse & jcode
+     * belum terhubung).
+     */
     fun send() {
         val prompt = draft.trim()
         if (prompt.isEmpty() || running) return
+        if (mode == Mode.OPENCODE) { sendOpencode(prompt); return }
         draft = ""
         running = true
         decideDiff(null)
@@ -283,13 +391,144 @@ class AppState(private val context: Context) {
                 task.steps.add(step.copy(time = now()))
                 if (i == plan.lastIndex) {
                     task.status = "selesai (demo)"
-                    for (j in memberStatus.indices) memberStatus[j] = "demo"
+                    for (j in memberStatus.indices) {
+                        memberStatus[j] = if (j == 2 && ocState == "terhubung") "siap" else "demo"
+                    }
                     running = false
                     saveTasks()
                 }
             }, 700L * (i + 1))
         }
         saveTasks()
+    }
+
+    /** Perintah asli ke lane opencode: buat sesi -> prompt_async -> pantau hasil server. */
+    private fun sendOpencode(prompt: String) {
+        draft = ""
+        val task = TaskItem(
+            System.currentTimeMillis(), prompt, Mode.OPENCODE.label,
+            "jalan (asli)", System.currentTimeMillis(), real = true,
+        )
+        tasks.add(0, task)
+        if (opencodeAddr.isBlank()) {
+            task.status = "gagal (belum pairing)"
+            task.steps.add(Step("opencode", "Belum pairing: isi alamat server opencode serve + password-nya di tab Pairing dulu. Perintah tidak dikirim ke mana-mana.", now()))
+            saveTasks()
+            return
+        }
+        running = true
+        memberStatus[2] = "kerja"
+        bg {
+            try {
+                val client = ocClient()
+                val version = client.health()
+                main.post {
+                    ocVersion = version; ocState = "terhubung"
+                    task.steps.add(Step("opencode", "Terhubung ke server opencode v$version (health OK).", now()))
+                }
+                val session = client.createSession("Krum: " + prompt.take(60))
+                task.sessionId = session.id
+                main.post {
+                    ocActiveSessionId = session.id
+                    task.steps.add(Step("opencode", "Sesi asli dibuat: ${session.id}", now()))
+                }
+                client.promptAsync(session.id, prompt)
+                main.post {
+                    task.steps.add(Step("opencode", "Perintah diterima server (prompt_async 204), agent mulai kerja…", now()))
+                }
+                pollOpencode(client, task, session.id)
+            } catch (e: Exception) {
+                main.post {
+                    ocState = "gagal"; ocError = e.message ?: "gagal"
+                    task.status = "gagal (asli)"
+                    task.steps.add(Step("opencode", "Gagal: ${e.message}", now()))
+                    memberStatus[2] = "offline"
+                    running = false
+                    saveTasks()
+                }
+            }
+        }
+        saveTasks()
+    }
+
+    /** Pantau sesi asli sampai selesai/gagal/timeout pantau (10 menit). */
+    private fun pollOpencode(client: OpencodeClient, task: TaskItem, sessionId: String) {
+        ocPolling = true
+        var lastText = ""
+        var lastTools = ""
+        val seenPermissions = mutableSetOf<String>()
+        var idleRounds = 0
+        try {
+            for (round in 0 until 200) {
+                Thread.sleep(3000)
+                val status = try { client.sessionStatus()[sessionId] ?: "idle" } catch (_: Exception) { "busy" }
+                val msgs = try { client.messages(sessionId) } catch (_: Exception) { emptyList() }
+                val assistant = msgs.lastOrNull { it.role == "assistant" }
+                val perms = try { client.permissions().filter { it.sessionId == sessionId } } catch (_: Exception) { emptyList() }
+                main.post {
+                    ocPermissions.clear(); ocPermissions.addAll(perms)
+                }
+                for (perm in perms) {
+                    if (seenPermissions.add(perm.id)) {
+                        main.post {
+                            task.steps.add(Step("opencode", "Minta izin: ${perm.permission} ${perm.patterns.joinToString(", ")} — setujui/tolak di tab Diff.", now()))
+                        }
+                    }
+                }
+                if (assistant != null) {
+                    val tools = assistant.toolNotes.joinToString(", ")
+                    if (tools.isNotBlank() && tools != lastTools) {
+                        lastTools = tools
+                        main.post { task.steps.add(Step("opencode", "Tool: $tools", now())) }
+                    }
+                    if (assistant.text.isNotBlank() && assistant.text != lastText) {
+                        lastText = assistant.text
+                        val snapshot = assistant.text
+                        main.post {
+                            // Ganti langkah hasil terakhir, jangan spam tiap polling.
+                            val idx = task.steps.indexOfLast { it.text.startsWith("Hasil:") }
+                            val step = Step("opencode", "Hasil: $snapshot", now())
+                            if (idx >= 0) task.steps[idx] = step else task.steps.add(step)
+                        }
+                    }
+                    if (assistant.error != null) {
+                        val err = assistant.error
+                        main.post {
+                            task.status = "gagal (asli)"
+                            task.steps.add(Step("opencode", "Agent error: $err", now()))
+                            memberStatus[2] = "siap"; running = false; saveTasks()
+                        }
+                        loadOcDiff(sessionId); refreshOcSessions()
+                        return
+                    }
+                }
+                if (status != "busy" && status != "retry") {
+                    idleRounds++
+                    // Dua kali idle berturut-turut + pesan assistant tuntas = selesai.
+                    if (idleRounds >= 2 && (assistant == null || assistant.completed || lastText.isNotBlank())) {
+                        main.post {
+                            task.status = "selesai (asli)"
+                            if (lastText.isBlank()) {
+                                task.steps.add(Step("opencode", "Sesi selesai tanpa teks balasan. Cek diff di tab Diff.", now()))
+                            }
+                            memberStatus[2] = "siap"; running = false; saveTasks()
+                        }
+                        loadOcDiff(sessionId); refreshOcSessions(); refreshOcPermissions()
+                        return
+                    }
+                } else {
+                    idleRounds = 0
+                }
+            }
+            main.post {
+                task.status = "masih jalan di server"
+                task.steps.add(Step("opencode", "Pantau 10 menit habis, sesi mungkin masih jalan di server. Cek tab Sesi, atau Stop buat abort.", now()))
+                memberStatus[2] = "siap"; running = false; saveTasks()
+            }
+            loadOcDiff(sessionId); refreshOcSessions()
+        } finally {
+            ocPolling = false
+        }
     }
 
     private fun saveTasks() {
@@ -299,6 +538,7 @@ class AppState(private val context: Context) {
                 val o = JSONObject()
                 o.put("id", t.id); o.put("prompt", t.prompt); o.put("mode", t.mode)
                 o.put("status", t.status); o.put("createdAt", t.createdAt)
+                o.put("real", t.real); o.put("sessionId", t.sessionId ?: "")
                 val steps = JSONArray()
                 for (s in t.steps) {
                     val so = JSONObject()
@@ -322,6 +562,8 @@ class AppState(private val context: Context) {
                 val t = TaskItem(
                     o.optLong("id"), o.optString("prompt"), o.optString("mode"),
                     o.optString("status", "selesai (demo)"), o.optLong("createdAt"),
+                    real = o.optBoolean("real", false),
+                    sessionId = o.optString("sessionId").takeIf { it.isNotBlank() },
                 )
                 val steps = o.optJSONArray("steps")
                 if (steps != null) {
@@ -379,7 +621,7 @@ fun KrumApp(state: AppState) {
                 Text("Krum", color = Fg, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                 Text("Kumi memimpin, kru mengerjakan.", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
-                Chip("MVP DEMO · BELUM TERHUBUNG", Amber)
+                Chip("v1.1.0 · opencode ASLI · lane lain DEMO", Amber)
             }
         }
         return
@@ -486,7 +728,7 @@ fun TeamScreen(state: AppState) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Krum", color = Fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
-                        Chip("v1.0.0 DEMO LOKAL", Amber)
+                        Chip("v1.1.0", Amber)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -495,15 +737,23 @@ fun TeamScreen(state: AppState) {
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Chip("BELUM TERHUBUNG", Red)
-                        Chip("3 lane", Accent)
-                        Chip(if (state.running) "kerja (demo)" else "idle (demo)", if (state.running) Amber else PurpleLight)
+                        Chip(
+                            when (state.ocState) {
+                                "terhubung" -> "opencode TERHUBUNG v${state.ocVersion}"
+                                "cek" -> "opencode: ngecek…"
+                                "gagal" -> "opencode GAGAL"
+                                else -> "opencode BELUM PAIRING"
+                            },
+                            if (state.ocState == "terhubung") Green else Red,
+                        )
+                        Chip("Muse+jcode DEMO", Amber)
+                        Chip(if (state.running) "kerja" else "idle", if (state.running) Amber else PurpleLight)
                     }
                 }
                 }
             }
         }
-        item { Spacer(Modifier.height(10.dp)); DemoBanner("MVP demo lokal: belum ada lane yang terhubung beneran. Isi alamat server di tab Pairing buat langkah berikutnya.") }
+        item { Spacer(Modifier.height(10.dp)); DemoBanner("Lane opencode asli via opencode serve (pairing di tab Pairing). Lane Muse & jcode masih DEMO / BELUM TERHUBUNG.") }
         item {
             Text(
                 "Anggota tim", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -534,9 +784,17 @@ fun TeamScreen(state: AppState) {
                         }
                         Text(m.desc, color = Muted, fontSize = 11.sp, lineHeight = 14.sp)
                         Text(
-                            if (state.laneConfigured(m.id)) "Alamat tersimpan — tetap BELUM TERHUBUNG (transport belum ada)"
-                            else "Belum pairing — isi di tab Pairing",
-                            color = Faint, fontSize = 10.sp,
+                            when (m.id) {
+                                "opencode" -> when (state.ocState) {
+                                    "terhubung" -> "TERHUBUNG ASLI ke opencode serve v${state.ocVersion}"
+                                    "cek" -> "Ngecek koneksi ke server…"
+                                    "gagal" -> "Gagal: ${state.ocError}"
+                                    else -> "Belum pairing — isi alamat + password server di tab Pairing"
+                                }
+                                "jcode" -> "BELUM TERHUBUNG — gateway WebSocket jcode belum dibangun"
+                                else -> "BELUM TERHUBUNG — bridge antrean Muse belum diekspos aman ke HP"
+                            },
+                            color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -615,7 +873,18 @@ fun TaskCard(t: TaskItem) {
 fun TaskScreen(state: AppState) {
     Column(Modifier.fillMaxSize()) {
         Header("Tugas", "Kasih perintah, tim yang mecah + ngerjain + verifikasi")
-        DemoBanner("Mode demo lokal: langkah tim di bawah ini simulasi, bukan agent asli. Lane beneran belum terhubung.")
+        if (state.mode == Mode.OPENCODE) {
+            DemoBanner(
+                when (state.ocState) {
+                    "terhubung" -> "Mode opencode ASLI: perintah dikirim ke server opencode serve v${state.ocVersion}, hasil di bawah dari server."
+                    "gagal" -> "Mode opencode ASLI tapi koneksi gagal: ${state.ocError}"
+                    "cek" -> "Mode opencode ASLI: lagi ngecek koneksi server…"
+                    else -> "Mode opencode ASLI tapi belum pairing: isi alamat + password server di tab Pairing."
+                }
+            )
+        } else {
+            DemoBanner("Mode ini masih DEMO lokal (lane Muse & jcode BELUM TERHUBUNG). Mode opencode sudah asli.")
+        }
         Spacer(Modifier.height(10.dp))
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -665,6 +934,18 @@ fun TaskScreen(state: AppState) {
                 Spacer(Modifier.width(4.dp))
                 Text(if (state.running) "Jalan…" else "Kirim", fontSize = 13.sp)
             }
+            if (state.running && state.mode == Mode.OPENCODE) {
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { state.abortOc() },
+                    border = BorderStroke(1.dp, Red),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
+                    modifier = Modifier.height(52.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_stop), null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp)); Text("Stop", fontSize = 13.sp)
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
         HorizontalDivider(color = Border)
@@ -691,7 +972,7 @@ fun TaskScreen(state: AppState) {
                             Spacer(Modifier.width(6.dp))
                             Chip(t.status.uppercase(), if (t.status.startsWith("jalan")) Amber else Green)
                             Spacer(Modifier.width(6.dp))
-                            Chip("DEMO", PurpleLight)
+                            if (t.real) Chip("ASLI · opencode", Green) else Chip("DEMO", PurpleLight)
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(t.prompt, color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 17.sp)
@@ -737,7 +1018,58 @@ fun TaskScreen(state: AppState) {
 fun SessionsScreen(state: AppState) {
     LazyColumn(Modifier.fillMaxSize()) {
         item { Header("Sesi", "Sesi per lane — Muse, jcode, opencode") }
-        item { DemoBanner("Daftar sesi contoh (demo). Sesi asli muncul setelah lane terhubung beneran.") }
+        item {
+            DemoBanner(
+                if (state.ocState == "terhubung")
+                    "Sesi opencode di bawah ASLI dari server v${state.ocVersion}. Sesi Muse & jcode masih contoh demo."
+                else "Sesi opencode asli muncul setelah pairing + koneksi berhasil. Daftar di bawah contoh demo."
+            )
+        }
+        if (state.ocState == "terhubung") {
+            item {
+                Row(
+                    Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(painterResource(R.drawable.ic_terminal), null, tint = Green, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("opencode (asli)", color = Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    Chip("${state.ocSessions.size} sesi", Green)
+                    Spacer(Modifier.width(6.dp))
+                    Chip("TERHUBUNG", Green)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "Muat ulang", color = Accent, fontSize = 11.sp,
+                        modifier = Modifier.clickable { state.refreshOcSessions() }.padding(end = 16.dp),
+                    )
+                }
+            }
+            if (state.ocSessions.isEmpty()) {
+                item { Text("Belum ada sesi di server. Kirim perintah mode opencode di tab Tugas.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp)) }
+            }
+            items(state.ocSessions) { s ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Surface1),
+                    border = BorderStroke(1.dp, Border),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+                        .clickable { state.loadOcDiff(s.id); state.screen = Screen.DIFF },
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.title, color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                s.id + " · " + SimpleDateFormat("dd MMM HH:mm", Locale("id", "ID")).format(Date(s.updatedAt)),
+                                color = Faint, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Chip("ASLI", Green)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(painterResource(R.drawable.ic_chevron), null, tint = Faint, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
         for (m in MEMBERS) {
             val laneSessions = state.sessions.filter { it.lane == m.id }
             item {
@@ -751,7 +1083,8 @@ fun SessionsScreen(state: AppState) {
                     Spacer(Modifier.width(6.dp))
                     Chip("${laneSessions.size} sesi", m.color)
                     Spacer(Modifier.width(6.dp))
-                    Chip("BELUM TERHUBUNG", Red)
+                    if (m.id == "opencode" && state.ocState == "terhubung") Chip("contoh demo di bawah", Amber)
+                    else Chip("BELUM TERHUBUNG", Red)
                 }
             }
             if (laneSessions.isEmpty()) {
@@ -808,8 +1141,90 @@ private val DEMO_DIFF = listOf(
 fun DiffScreen(state: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Diff / Approve", "Review perubahan dari tim sebelum diterima")
-        DemoBanner("Diff contoh (demo). Approve/Reject di sini cuma nyatet keputusan lokal, belum ngirim apa-apa ke lane mana pun.")
+        if (state.ocPermissions.isNotEmpty() || state.ocDiff.isNotEmpty()) {
+            DemoBanner("Bagian opencode di bawah ASLI dari server. Approval izin dikirim beneran ke server (sekali / tolak).")
+        } else {
+            DemoBanner("Belum ada diff/izin asli dari opencode. Diff contoh demo di bawah; approve/reject demo cuma catatan lokal.")
+        }
         Spacer(Modifier.height(12.dp))
+        // Izin asli yang menunggu keputusan (approval card beneran).
+        for (perm in state.ocPermissions) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Amber.copy(alpha = 0.08f)),
+                border = BorderStroke(1.dp, Amber.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_shield), null, tint = Amber, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("opencode minta izin (ASLI)", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f)); Chip("MENUNGGU IZIN", Amber)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        perm.permission + if (perm.patterns.isNotEmpty()) ": " + perm.patterns.joinToString(", ") else "",
+                        color = Muted, fontSize = 12.sp, lineHeight = 15.sp, fontFamily = FontFamily.Monospace,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { state.replyOcPermission(perm.id, true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF052E12)),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Setujui sekali", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        OutlinedButton(
+                            onClick = { state.replyOcPermission(perm.id, false) },
+                            border = BorderStroke(1.dp, Red),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Tolak", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+        }
+        // Diff asli sesi opencode terakhir.
+        for (df in state.ocDiff) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Surface1),
+                border = BorderStroke(1.dp, Green.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_diff), null, tint = Green, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(df.file, color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Chip("+${df.additions}", Green); Spacer(Modifier.width(4.dp)); Chip("-${df.deletions}", Red)
+                    }
+                    Text("Diff ASLI dari server opencode · ${df.status} · sesi ${state.ocDiffSessionId ?: "-"}", color = Faint, fontSize = 10.sp)
+                    if (df.patch.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D0D10))
+                                .horizontalScroll(rememberScrollState()).padding(10.dp)
+                        ) {
+                            Column {
+                                for (line in df.patch.lines().take(300)) {
+                                    val color = when {
+                                        line.startsWith("+") && !line.startsWith("+++") -> Green
+                                        line.startsWith("-") && !line.startsWith("---") -> Red
+                                        line.startsWith("@@") -> Accent
+                                        else -> Muted
+                                    }
+                                    Text(line.ifBlank { " " }, color = color, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (state.ocDiff.isNotEmpty() || state.ocPermissions.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("Contoh demo di bawah ini bukan dari server:", color = Faint, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp))
+            Spacer(Modifier.height(6.dp))
+        }
         Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
             border = BorderStroke(1.dp, Border),
@@ -922,7 +1337,7 @@ fun LaneField(label: String, value: String, placeholder: String, secret: Boolean
 fun PairingScreen(state: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Pairing / Pengaturan", "Alamat server + token per lane, disimpan lokal di HP")
-        DemoBanner("BELUM TERHUBUNG: v1.0.0 belum punya transport ke lane mana pun. Nyimpen alamat di sini belum bikin app nyambung — ini persiapan pairing berikutnya.")
+        DemoBanner("Lane opencode ASLI: isi alamat opencode serve + password-nya, simpan, status dicek langsung ke server. Lane Muse & jcode BELUM TERHUBUNG (alamatnya baru disimpan).")
         Spacer(Modifier.height(12.dp))
 
         val lanes = listOf(
@@ -944,7 +1359,19 @@ fun PairingScreen(state: AppState) {
                         Spacer(Modifier.width(6.dp))
                         Text(m.role, color = m.color, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.weight(1f))
-                        Chip("BELUM TERHUBUNG", Red)
+                        if (m.id == "opencode") {
+                            Chip(
+                                when (state.ocState) {
+                                    "terhubung" -> "TERHUBUNG v${state.ocVersion}"
+                                    "cek" -> "NGECEK…"
+                                    "gagal" -> "GAGAL"
+                                    else -> "BELUM PAIRING"
+                                },
+                                if (state.ocState == "terhubung") Green else Red,
+                            )
+                        } else {
+                            Chip("BELUM TERHUBUNG", Red)
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
                     when (m.id) {
@@ -962,6 +1389,27 @@ fun PairingScreen(state: AppState) {
                             LaneField(addrLabel, state.opencodeAddr, addrHint, false) { state.opencodeAddr = it; state.pairingSaved = false }
                             LaneField("Token/password opencode", state.opencodeToken, if (state.opencodeHasToken) "•••••• tersimpan — isi buat ganti" else "token (disimpan lokal, tak ditampilkan ulang)", true) { state.opencodeToken = it; state.pairingSaved = false }
                             if (state.opencodeHasToken) Text("Hapus token tersimpan", color = Red, fontSize = 11.sp, modifier = Modifier.clickable { state.clearToken("opencode") }.padding(bottom = 8.dp))
+                            Text(
+                                "Di server: OPENCODE_SERVER_PASSWORD=<password> opencode serve --port 4096 --hostname <host>. " +
+                                    "Token di sini = password itu (username default opencode; username khusus: isi username:password). " +
+                                    "Jangan ekspos port ini ke internet tanpa password; http polos bisa disadap — pakai Tailscale/WireGuard/SSH tunnel atau https reverse proxy.",
+                                color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { state.savePairing() },
+                                border = BorderStroke(1.dp, Green),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Simpan + tes koneksi opencode", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            if (state.ocState == "gagal" && state.ocError.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(state.ocError, color = Red, fontSize = 11.sp, lineHeight = 14.sp)
+                            }
+                            if (state.ocState == "terhubung") {
+                                Spacer(Modifier.height(6.dp))
+                                Text("Terhubung asli: server opencode v${state.ocVersion} menjawab health OK.", color = Green, fontSize = 11.sp, lineHeight = 14.sp)
+                            }
                         }
                     }
                 }
@@ -981,7 +1429,7 @@ fun PairingScreen(state: AppState) {
             ) {
                 Icon(painterResource(R.drawable.ic_check), null, tint = Green, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Tersimpan lokal. Status tetap BELUM TERHUBUNG sampai transport lane jadi.", color = Green, fontSize = 11.sp)
+                Text("Tersimpan lokal (token terenkripsi). Status opencode dicek ke server; lane lain tetap BELUM TERHUBUNG.", color = Green, fontSize = 11.sp)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -998,9 +1446,9 @@ fun PairingScreen(state: AppState) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Krum v1.0.0 (MVP demo lokal) · com.azerostudio.krum\n" +
-                        "Tim: Muse ketua + jcode + opencode anggota.\n" +
-                        "Token yang kamu isi cuma disimpan di HP ini (SharedPreferences), nggak dikirim ke mana-mana di versi ini. Jangan isi secret produksi sebelum transport + enkripsinya jelas.",
+                    "Krum v1.1.0 · com.azerostudio.krum\n" +
+                        "Tim: Muse ketua + jcode + opencode anggota. Lane opencode terhubung asli; Muse & jcode masih demo.\n" +
+                        "Token tersimpan terenkripsi di HP ini (Android Keystore), tidak ditampilkan ulang, dan hanya dikirim sebagai basic-auth ke alamat server yang kamu isi. Transport http polos tidak terenkripsi — pakai Tailscale/tunnel/https.",
                     color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
                 )
             }
