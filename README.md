@@ -10,7 +10,7 @@ review diff, lalu approve atau reject.
 
 Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 
-> **Status v1.4.0: SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
+> **Status v1.5.0: SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
 > (satu pintu HTTPS token-gated di VPS bot): **Muse** ketua via
 > antrean watcher SUPERMUSEBOT, **jcode** + **opencode** anggota via
 > bridge VM ke VPS agent. Mode Tim penuh / Muse / jcode / opencode
@@ -23,7 +23,7 @@ Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 
 ## Download
 
-APK debug v1.4.0 (chat interaktif + semua lane asli via gateway): **[krum-v1.4.0.apk](https://github.com/azerodesign/krum/releases/download/v1.4.0/krum-v1.4.0.apk)**
+APK v1.5.0 (model picker per agent + chat ala kontak): **[krum-v1.5.0.apk](https://github.com/azerodesign/krum/releases/download/v1.5.0/krum-v1.5.0.apk)**
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
@@ -46,7 +46,17 @@ Dua mode perintah:
 ## Fitur
 
 - **Tim (Beranda)** — kartu anggota; status ketiga lane dari gateway
-  asli (siap/kerja/offline).
+  asli (siap/kerja/offline, diperbarui tiap 15 detik).
+- **Model picker per agent (v1.5.0)** — jcode & opencode bisa dipilih
+  modelnya (chip di kartu Tim + di atas composer Tugas; mode Tim =
+  dua chip anggota). Daftar diambil dari gateway `GET /models`
+  (kurasi RawRouter, diverifikasi dari `opencode models` + config
+  jcode di VPS agent 2026-12-22; default `gpt-6.2-sol`), ada cari +
+  model custom. Pilihan tersimpan di HP dan dikirim per tugas
+  (`model` / `models{jcode,opencode}` mode tim → agent-bridge `-m`).
+  **Muse tidak ada picker** — modelnya mengikuti akun Muse, di app
+  cuma info. Terverifikasi E2E 2026-12-22: jcode `gpt-6-luna` OK,
+  opencode `rawrouter/gpt-6-luna` OK, Muse OK.
 - **Tugas (chat)** — layar chat beneran ala aplikasi pesan (pola UI
   OpenMausBot, Apache-2.0; kode ditulis sendiri, identitas Krum/Kumi
   dipertahankan): header kontak + status agent, pilihan lane pill,
@@ -58,10 +68,11 @@ Dua mode perintah:
   (perintah antre lokal, jalan otomatis setelah selesai — gateway
   belum punya steer/stop, jadi tidak dipalsukan; stop asli hanya di
   mode opencode direct yang memang punya abort). Semua mode **asli
-  via gateway**; mode opencode direct tetap ada. Lampiran belum ada
-  karena backend gateway belum mendukung upload.
-- **Sesi** — daftar ala kontak: avatar lane, preview status, waktu
-  relatif, titik kerja, cari + filter lane. Tap sesi gateway membuka
+  via gateway**; mode opencode direct tetap ada. Tombol lampiran (+) ada tapi jujur: backend gateway belum mendukung upload, jadi ditekan menampilkan penjelasan, bukan pura-pura bisa. Error DNS/jaringan di-retry otomatis dengan backoff (maks 4x; POST tugas hanya diulang kalau dipastikan belum terkirim) lalu error jujur.
+- **Sesi** — daftar ala kontak: avatar lane + titik status, preview
+  pesan terakhir asli dari gateway, model yang dipakai, waktu
+  relatif, badge **unread** buat sesi selesai/gagal yang belum
+  dibuka, cari + filter lane. Tap sesi gateway membuka
   chat-nya beneran (`GET /task/{id}`, lanjut polling kalau masih
   jalan); sesi opencode direct membuka diff asli.
 - **Diff / Approve** — diff + approval izin asli dari opencode
