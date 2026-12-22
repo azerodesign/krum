@@ -111,10 +111,20 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Krum v1.5.0 — app Android buat ngendaliin tim AI barengan:
+ * Krum v1.6.0 — app Android buat ngendaliin tim AI barengan:
  * Muse ketua tim (mecah tugas + verifikasi), jcode & opencode anggota
  * yang ngerjain. User kasih perintah, tim yang jalan.
  *
+ * v1.6.0: pola OpenMausBot beneran — memori tim bersama persisten di
+ * gateway (keputusan/file/hasil/handoff) disuntik ke semua lane,
+ * handoff Muse -> jcode/opencode dengan verifikasi otomatis,
+ * presence siapa-kerja-apa, satu thread tim di tab Sesi + kontak.
+ * UX dirapikan (chat per-mode, aktivitas terlipat satu baris,
+ * header/composer ringkas, kartu tim bisa ditap, demo disembunyikan saat
+ * gateway terhubung, pairing terlipat saat sudah terhubung) + konteks
+ * Krum disuntik gateway ke SEMUA lane (status gateway menampilkannya) +
+ * jalur aman agent-update-Krum: tim mengusulkan, owner approve di app,
+ * rilis/install tetap keputusan owner via updater.
  * v1.3.0: SEMUA lane TERHUBUNG ASLI via krum-gateway (satu pintu HTTPS
  * token-gated di VPS bot — lihat KrumGatewayClient.kt + gateway/):
  * Muse via antrean watcher, jcode & opencode via bridge VM ke VPS
@@ -254,6 +264,15 @@ class AppState(private val context: Context) {
     var pairCode by mutableStateOf("")
     var showAdvanced by mutableStateOf(false)
     var gwLastCheck by mutableStateOf("")
+    var gwVersion by mutableStateOf("")
+    var gwKrumContext by mutableStateOf(false)
+    var gwSharedMemory by mutableStateOf(false)
+    var gwTeam by mutableStateOf<GwTeam?>(null)
+    val gwThread = mutableStateListOf<GwThreadMsg>()
+    var handoffDraft by mutableStateOf("")
+    var handoffLane by mutableStateOf("jcode")
+    var handoffBusy by mutableStateOf(false)
+    var handoffNote by mutableStateOf("")
     val gwLanes = mutableStateListOf<GwLane?>(null, null, null)
     val gwSessions = mutableStateListOf<GwSession>()
 
@@ -434,11 +453,18 @@ class AppState(private val context: Context) {
         if (!silent) { gwState = "cek"; gwError = "" }
         bg {
             try {
-                val lanes = gwClient().status()
+                val gwStatus = gwClient().status()
+                val lanes = gwStatus.lanes
                 val sess = try { gwClient().sessions() } catch (_: Exception) { emptyList() }
                 val models = try { gwClient().models() } catch (_: Exception) { emptyMap() }
+                val team = try { gwClient().team() } catch (_: Exception) { null }
+                val thread = try { gwClient().thread() } catch (_: Exception) { emptyList() }
                 main.post {
                     gwState = "terhubung"; gwError = ""; gwLastCheck = now()
+                    gwVersion = gwStatus.version; gwKrumContext = gwStatus.krumContext
+                    gwSharedMemory = gwStatus.sharedMemory
+                    if (team != null) gwTeam = team
+                    if (thread.isNotEmpty()) { gwThread.clear(); gwThread.addAll(thread) }
                     listOf("Muse", "jcode", "opencode").forEachIndexed { i, id ->
                         gwLanes[i] = lanes[id]
                         memberStatus[i] = when (lanes[id]?.state) {
@@ -697,6 +723,58 @@ class AppState(private val context: Context) {
         saveTasks()
     }
 
+
+    /** Kirim perintah preset (usulan/approve update) sebagai tugas tim. */
+    fun sendPreset(prompt: String) {
+        mode = Mode.TEAM
+        screen = Screen.TASK
+        if (running) { queue.add(Mode.TEAM to prompt); return }
+        draft = prompt
+        send()
+    }
+
+    /** Handoff asli dari app: Muse (ketua) delegasikan subtugas ke
+     *  jcode/opencode via gateway; memori bersama disuntik gateway,
+     *  hasil balik diverifikasi Muse otomatis. */
+    fun sendHandoff() {
+        val prompt = handoffDraft.trim()
+        if (prompt.isEmpty() || handoffBusy) return
+        if (!gatewayHasToken) { handoffNote = "Pairing gateway dulu di tab Pairing — handoff butuh gateway asli."; return }
+        handoffBusy = true; handoffNote = ""
+        val lane = handoffLane
+        bg {
+            try {
+                val h = gwClient().handoff(lane, prompt, modelOf(lane).ifBlank { null })
+                main.post {
+                    handoffBusy = false; handoffDraft = ""
+                    handoffNote = "Handoff Muse -> $lane jalan (id ${h.id}). Hasilnya diverifikasi Muse otomatis."
+                    checkGateway()
+                    if (h.childTaskId.isNotBlank()) openGwSession(h.childTaskId)
+                }
+            } catch (e: Exception) {
+                main.post { handoffBusy = false; handoffNote = "Handoff gagal: " + (e.message ?: "gateway tidak menjawab") }
+            }
+        }
+    }
+
+    /** Minta tim AUDIT + USULKAN update Krum. Bukan rilis: proposal dulu. */
+    fun requestUpdateProposal() = sendPreset(
+        "USULAN UPDATE KRUM (bukan rilis): audit Krum versi terpasang owner " +
+        "(v$currentVersionName) — UI/UX, bug, dan peluang perbaikan. " +
+        "Kamu ketua: delegasikan pengecekan ke jcode/opencode bila cocok, " +
+        "lalu laporkan usulan update terprioritas (apa, kenapa, risiko, " +
+        "perkiraan versi berikutnya). JANGAN push rilis/tag/merge apa pun " +
+        "sebelum owner approve di app Krum."
+    )
+
+    /** Owner approve di app: ketua siapkan branch/PR/release DRAFT saja. */
+    fun approveUpdateRelease() = sendPreset(
+        "OWNER APPROVE UPDATE KRUM: owner menyetujui usulan update terakhir " +
+        "disiapkan. Kerjakan + verifikasi (CI harus hijau), siapkan branch/PR " +
+        "dan release DRAFT. Publikasi rilis final + install TETAP keputusan " +
+        "owner lewat updater in-app — jangan publish rilis publik tanpa " +
+        "konfirmasi owner berikutnya. Laporkan versi, commit, CI, dan link draft."
+    )
 
     /** Jalanin antrean berikutnya begitu agent bebas (dipanggil UI). */
     fun maybeSendQueued() {
@@ -1073,7 +1151,7 @@ class MainActivity : ComponentActivity() {
 fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
     var showSplash by remember { mutableStateOf(true) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        Handler(Looper.getMainLooper()).postDelayed({ showSplash = false }, 1300)
+        Handler(Looper.getMainLooper()).postDelayed({ showSplash = false }, 650)
     }
     // Tap notifikasi update -> langsung tab Pairing (kartu update).
     androidx.compose.runtime.LaunchedEffect(openUpdateTab) {
@@ -1109,7 +1187,7 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
                 Text("Krum", color = Fg, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                 Text("Kumi memimpin, kru mengerjakan.", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
-                Chip("v1.5.0 · Muse + jcode + opencode via gateway", Amber)
+                Chip("v${state.currentVersionName} · Muse ketua · jcode + opencode anggota", Amber)
             }
         }
         return
@@ -1242,14 +1320,14 @@ fun ModelChip(state: AppState, lane: String) {
         modifier = Modifier.clickable { state.pickerLane = lane },
     ) {
         Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(painterResource(member.icon), null, tint = member.color, modifier = Modifier.size(13.dp))
             Spacer(Modifier.width(5.dp))
             Text(
-                "$lane · ${state.modelLabel(lane)}",
-                color = member.color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                "$lane · ${state.modelLabel(lane).removePrefix("rawrouter/").removePrefix("default (").removeSuffix(")")}",
+                color = member.color, fontSize = 10.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(3.dp))
@@ -1339,7 +1417,57 @@ fun ModelPickerDialog(state: AppState, lane: String) {
                             }
                         }
                     }
-                    if (filtered.isEmpty()) {
+                    if (state.gwThread.isNotEmpty()) {
+            item {
+                Text(
+                    "Satu thread tim — semua lane + handoff", color = Fg, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
+                )
+                Text(
+                    "Utas gabungan dari gateway (GET /thread). Tap pesan buat buka tugasnya; kirim perintah baru dari composer tab Tugas.",
+                    color = Muted, fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+            items(state.gwThread.takeLast(30).reversed(), key = { "th-" + it.id }) { msg ->
+                val member = MEMBERS.firstOrNull { it.id == msg.lane }
+                val color = when (msg.kind) {
+                    "handoff" -> Amber; "prompt" -> PurpleLight; else -> member?.color ?: Muted
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { if (msg.taskId.isNotBlank()) state.openGwSession(msg.taskId) }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape).background(color.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(painterResource(member?.icon ?: R.drawable.ic_team), null, tint = color, modifier = Modifier.size(15.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(msg.lane, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(6.dp))
+                            Chip(msg.kind.uppercase(), color)
+                            Spacer(Modifier.width(6.dp))
+                            Text(relativeTime(msg.ts), color = Faint, fontSize = 10.sp)
+                        }
+                        Text(msg.text, color = Fg, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            item {
+                Text(
+                    "Kontak / sesi per agent", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+                )
+            }
+        }
+        if (filtered.isEmpty()) {
                         item {
                             Text(
                                 "Nggak ada model cocok — pakai kolom custom di bawah.",
@@ -1409,7 +1537,7 @@ fun TeamScreen(state: AppState) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Krum", color = Fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
-                        Chip("v1.5.0", Amber)
+                        Chip("v${state.currentVersionName}", Amber)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -1434,7 +1562,31 @@ fun TeamScreen(state: AppState) {
                 }
             }
         }
-        item { Spacer(Modifier.height(10.dp)); DemoBanner(when (state.gwState) { "terhubung" -> "Semua lane ASLI via krum-gateway: Muse ketua, jcode + opencode anggota."; "gagal" -> "Gateway gagal: " + state.gwError; "cek" -> "Ngecek koneksi gateway…"; else -> "Belum pairing gateway: masukkan kode pairing 6 angka di tab Pairing biar semua lane asli. Tanpa itu mode selain opencode direct masih DEMO." }) }
+        if (state.gwState != "terhubung") {
+            item { Spacer(Modifier.height(10.dp)); DemoBanner(when (state.gwState) { "gagal" -> "Gateway gagal: " + state.gwError + " — tes ulang di tab Pairing."; "cek" -> "Ngecek koneksi gateway…"; else -> "Belum pairing: masukkan kode 6 angka di tab Pairing biar semua lane asli. Tanpa itu mode selain opencode direct masih DEMO." }) }
+        } else {
+            item {
+                Text(
+                    "Semua lane asli via gateway" +
+                        (if (state.gwVersion.isNotBlank()) " v${state.gwVersion}" else "") +
+                        when {
+                            state.gwSharedMemory -> " · memori tim bersama + handoff aktif"
+                            state.gwKrumContext -> " · konteks Krum aktif, memori tim belum (gateway lama)"
+                            else -> " · gateway lama: konteks Krum belum aktif"
+                        },
+                    color = if (state.gwSharedMemory) Green else Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
+        item {
+            Button(
+                onClick = { state.mode = Mode.TEAM; state.screen = Screen.TASK },
+                colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp),
+            ) { Text("Kasih perintah ke tim", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+        }
         item {
             Text(
                 "Anggota tim", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -1447,7 +1599,11 @@ fun TeamScreen(state: AppState) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Surface1),
                 border = BorderStroke(1.dp, Border),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clickable {
+                        state.mode = when (m.id) { "jcode" -> Mode.JCODE; "opencode" -> Mode.OPENCODE; else -> Mode.CLAUDE }
+                        state.screen = Screen.TASK
+                    },
             ) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -1475,16 +1631,19 @@ fun TeamScreen(state: AppState) {
                         }
                         Text(
                             when {
-                                state.gwState == "terhubung" ->
-                                    "TERHUBUNG ASLI via gateway · " + (state.gwLanes[i]?.detail ?: "")
-                                state.gwState == "cek" -> "Ngecek koneksi gateway…"
-                                state.gwState == "gagal" -> "Gateway gagal: " + state.gwError
-                                m.id == "opencode" && state.ocState == "terhubung" ->
-                                    "TERHUBUNG direct ke opencode serve v${state.ocVersion} (gateway belum pairing)"
-                                else -> "BELUM PAIRING — masukkan kode 6 angka di tab Pairing"
+                                state.gwState == "terhubung" -> "Tap buat chat langsung · " + (state.gwLanes[i]?.detail ?: "via gateway")
+                                m.id == "opencode" && state.ocState == "terhubung" -> "Direct ke opencode serve v${state.ocVersion}"
+                                else -> "Belum pairing — kode 6 angka di tab Pairing"
                             },
-                            color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
+                            color = Faint, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        val lanePresence = state.gwLanes[i]
+                        if (lanePresence != null && lanePresence.currentTask.isNotBlank()) {
+                            Text("▶ lagi: ${lanePresence.currentTask}", color = Amber, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        } else if (lanePresence != null && lanePresence.lastResult.isNotBlank()) {
+                            Text("terakhir: ${lanePresence.lastResult}", color = Faint, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Chip(status.uppercase(), statusColor(status))
@@ -1494,6 +1653,7 @@ fun TeamScreen(state: AppState) {
                 }
             }
         }
+        item { TeamMemoryCard(state) }
         item {
             Text(
                 "Tugas aktif tim", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -1509,7 +1669,7 @@ fun TeamScreen(state: AppState) {
                 ) {
                     Column(Modifier.padding(14.dp)) {
                         Text("Belum ada tugas.", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Text("Kasih perintah pertama di tab Tugas, tim langsung jalan (demo).", color = Muted, fontSize = 11.sp)
+                        Text(if (state.gwState == "terhubung") "Kasih perintah pertama, tim langsung kerja beneran." else "Kasih perintah pertama di tab Tugas.", color = Muted, fontSize = 11.sp)
                         Spacer(Modifier.height(8.dp))
                         Button(
                             onClick = { state.screen = Screen.TASK },
@@ -1526,6 +1686,118 @@ fun TeamScreen(state: AppState) {
 }
 
 @Composable
+fun TeamMemoryCard(state: AppState) {
+    val team = state.gwTeam
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Surface1),
+        border = BorderStroke(1.dp, Border),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Memori tim bersama", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Chip(if (state.gwSharedMemory) "AKTIF" else "GATEWAY LAMA", if (state.gwSharedMemory) Green else Amber)
+            }
+            Text(
+                "Keputusan, file disentuh, hasil + handoff tersimpan persisten di gateway dan disuntik ke tugas Muse/jcode/opencode berikutnya — tiap agent tahu kerja sesamanya.",
+                color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+            )
+            if (team == null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (state.gwState == "terhubung") "Gateway belum melaporkan memori tim (versi lama) — update gateway ke v1.6.0."
+                    else "Pairing gateway dulu biar memori tim kebaca.",
+                    color = Amber, fontSize = 11.sp,
+                )
+            } else {
+                if (team.decisions.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Keputusan", color = PurpleLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    team.decisions.takeLast(4).forEach { Text("• $it", color = Fg, fontSize = 11.sp, lineHeight = 15.sp) }
+                }
+                if (team.files.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("File disentuh", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(team.files.takeLast(10).joinToString(", "), color = Muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
+                }
+                if (team.recent.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Hasil terakhir tim", color = Green, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    team.recent.take(4).forEach {
+                        Text(it, color = Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (team.handoffs.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Handoff", color = Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    team.handoffs.take(5).forEach { h ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                if (h.childTaskId.isNotBlank()) state.openGwSession(h.childTaskId)
+                            }.padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Chip(h.status.uppercase(), when (h.status) {
+                                "verified", "done" -> Green; "failed", "verify_failed" -> Red; else -> Amber
+                            })
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("${h.from} -> ${h.to}: ${h.prompt}", color = Fg, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                val note = h.verdict.ifBlank { h.result }
+                                if (note.isNotBlank()) Text(note, color = Muted, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Delegasikan (handoff dari Muse)", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (lane in listOf("jcode", "opencode")) {
+                    val sel = state.handoffLane == lane
+                    Surface(
+                        color = if (sel) Purple else Surface2, shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (sel) Purple else Border),
+                        modifier = Modifier.clickable { state.handoffLane = lane },
+                    ) {
+                        Text(lane, color = if (sel) Color.White else Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                    }
+                }
+                ModelChip(state, state.handoffLane)
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = state.handoffDraft,
+                onValueChange = { state.handoffDraft = it },
+                placeholder = { Text("Subtugas buat ${state.handoffLane}… hasil balik diverifikasi Muse", color = Faint, fontSize = 12.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+                    focusedTextColor = Fg, unfocusedTextColor = Fg,
+                ),
+                minLines = 2, maxLines = 4,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { state.sendHandoff() },
+                enabled = state.handoffDraft.isNotBlank() && !state.handoffBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+            ) {
+                Text(if (state.handoffBusy) "Mengirim handoff…" else "Handoff Muse -> ${state.handoffLane}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+            if (state.handoffNote.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(state.handoffNote, color = Amber, fontSize = 11.sp, lineHeight = 15.sp)
+            }
+        }
+    }
+}
+
+@Composable
 fun TaskCard(t: TaskItem) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Surface1),
@@ -1536,7 +1808,7 @@ fun TaskCard(t: TaskItem) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Chip(t.mode, Accent)
                 Spacer(Modifier.width(6.dp))
-                Chip(t.status.uppercase(), if (t.status.startsWith("jalan")) Amber else Green)
+                Chip(when { t.status.startsWith("jalan") -> "KERJA"; t.status.startsWith("gagal") -> "GAGAL"; t.status.contains("demo") -> "DEMO"; else -> "SELESAI" }, when { t.status.startsWith("jalan") -> Amber; t.status.startsWith("gagal") -> Red; else -> Green })
                 Spacer(Modifier.weight(1f))
                 Text(
                     SimpleDateFormat("dd MMM HH:mm", Locale("id", "ID")).format(Date(t.createdAt)),
@@ -1564,7 +1836,7 @@ fun TaskCard(t: TaskItem) {
 // membulat yang tumbuh, tombol kirim bundar panah-atas (jadi jam =
 // antre saat agent kerja), stop hanya kalau backend beneran bisa abort.
 
-private data class ChatRow(val key: String, val kind: String, val task: TaskItem, val step: Step? = null)
+private data class ChatRow(val key: String, val kind: String, val task: TaskItem, val step: Step? = null, val group: List<Step> = emptyList())
 
 private fun isActivityStep(text: String): Boolean {
     val t = text.lowercase()
@@ -1629,13 +1901,26 @@ fun TaskScreen(state: AppState) {
         if (!state.running && state.queue.isNotEmpty()) state.maybeSendQueued()
     }
 
-    val ordered = state.tasks.sortedBy { it.createdAt }
+    // Chat per-mode (v1.6.0): segmented = kontak yang dibuka, riwayat
+    // mode lain tidak nyampur di sini (semua sesi ada di tab Sesi).
+    val ordered = state.tasks.filter { it.mode == state.mode.label }.sortedBy { it.createdAt }
     val rows = mutableListOf<ChatRow>()
     for (t in ordered) {
         rows.add(ChatRow("u${t.id}", "user", t))
-        t.steps.forEachIndexed { i, s ->
-            rows.add(ChatRow("s${t.id}-$i", if (isActivityStep(s.text)) "activity" else "agent", t, s))
+        // Langkah aktivitas berurutan dilipat jadi SATU baris expandable,
+        // bukan chip per preview streaming yang berisik.
+        var pending = mutableListOf<Step>()
+        var groupIdx = 0
+        fun flush() {
+            if (pending.isNotEmpty()) {
+                rows.add(ChatRow("a${t.id}-${groupIdx++}", "activity", t, pending.last(), pending.toList()))
+                pending = mutableListOf()
+            }
         }
+        for (st in t.steps) {
+            if (isActivityStep(st.text)) pending.add(st) else { flush(); rows.add(ChatRow("s${t.id}-${rows.size}", "agent", t, st)) }
+        }
+        flush()
         if (!t.status.startsWith("jalan")) rows.add(ChatRow("f${t.id}", "footer", t))
     }
     val lastStepLen = ordered.lastOrNull()?.steps?.lastOrNull()?.text?.length ?: 0
@@ -1685,8 +1970,7 @@ fun TaskScreen(state: AppState) {
                         if (state.mode == Mode.TEAM) "Tim Krum" else member.name,
                         color = Fg, fontSize = 17.sp, fontWeight = FontWeight.Bold,
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Chip(if (realMode) "ASLI" else "DEMO", if (realMode) Green else PurpleLight)
+                    if (!realMode) { Spacer(Modifier.width(6.dp)); Chip("DEMO", PurpleLight) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (state.running) { PulseDot(Amber, 7); Spacer(Modifier.width(5.dp)) }
@@ -1698,7 +1982,7 @@ fun TaskScreen(state: AppState) {
                                 if (last.isNullOrBlank()) "${member.name} lagi kerja…"
                                 else "${member.name} kerja · $last"
                             }
-                            state.gwState == "terhubung" -> "gateway terhubung · semua lane siap"
+                            state.gwState == "terhubung" -> state.mode.desc
                             state.gwState == "cek" -> "ngecek gateway…"
                             state.gwState == "gagal" -> "gateway gagal: ${state.gwError.take(60)}"
                             state.mode == Mode.OPENCODE && state.ocState == "terhubung" ->
@@ -1756,10 +2040,20 @@ fun TaskScreen(state: AppState) {
                 }
             }
         }
-        Text(
-            state.mode.desc, color = Faint, fontSize = 11.sp, textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        )
+        Spacer(Modifier.height(6.dp))
+        if (state.gwState == "gagal") {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Red.copy(alpha = 0.10f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Gateway gagal: ${state.gwError}", color = Red, fontSize = 11.sp, lineHeight = 14.sp, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                Text("Tes ulang", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { state.checkGateway() }.padding(4.dp))
+            }
+        }
         // Model per agent sesuai mode: tim = dua chip anggota, langsung =
         // satu chip, Muse = info saja (model ikut akun, bukan picker palsu).
         Row(
@@ -1792,10 +2086,10 @@ fun TaskScreen(state: AppState) {
                         contentScale = ContentScale.Crop,
                     )
                     Spacer(Modifier.height(14.dp))
-                    Text("Kasih perintah pertama", color = Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Chat ${modeShort(state.mode)} masih kosong", color = Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        if (realMode) "Tim langsung kerja beneran lewat gateway. Langkah + hasil muncul di sini kayak chat."
+                        if (realMode) "${state.mode.desc}. Agent tahu konteks Krum dan perannya; hasil muncul di sini kayak chat."
                         else "Mode demo lokal — pairing kode 6 angka di tab Pairing biar tim kerja beneran.",
                         color = Muted, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.Center,
                     )
@@ -1931,8 +2225,8 @@ fun TaskScreen(state: AppState) {
                                 if (state.draft.isEmpty()) {
                                     Text(
                                         when {
-                                            state.running -> "Antrekan perintah berikutnya buat ${modeShort(state.mode)}…"
-                                            state.mode == Mode.TEAM -> "Perintah buat tim… Kumi yang bagi tugasnya"
+                                            state.running -> "Antrekan perintah berikutnya…"
+                                            state.mode == Mode.TEAM -> "Perintah buat tim…"
                                             else -> "Perintah buat ${member.name}…"
                                         },
                                         color = Faint, fontSize = 15.sp,
@@ -1945,17 +2239,6 @@ fun TaskScreen(state: AppState) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.size(34.dp).clip(CircleShape).background(Surface3)
-                                .clickable {
-                                    state.attachNote =
-                                        "Lampiran belum didukung gateway Krum (backend belum ada upload file) — kirim teksnya, atau sebut path file di VPS agent."
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("+", color = Muted, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Box(
                             Modifier.size(7.dp).clip(CircleShape).background(
                                 when {
                                     state.running -> Amber
@@ -1967,9 +2250,9 @@ fun TaskScreen(state: AppState) {
                         Spacer(Modifier.width(5.dp))
                         Text(
                             when {
-                                state.running -> "kerja · kirim = antre"
-                                state.gatewayHasToken -> "gateway · ${modeShort(state.mode)}"
-                                state.mode == Mode.OPENCODE && state.ocState == "terhubung" -> "opencode direct"
+                                state.running -> "${modeShort(state.mode)} kerja · kirim = antre"
+                                state.gwState == "terhubung" -> "${modeShort(state.mode)} · siap"
+                                state.mode == Mode.OPENCODE && state.ocState == "terhubung" -> "opencode direct · siap"
                                 else -> "demo lokal"
                             },
                             color = Faint, fontSize = 10.sp, fontWeight = FontWeight.Bold,
@@ -1977,8 +2260,8 @@ fun TaskScreen(state: AppState) {
                         Spacer(Modifier.weight(1f))
                         if (state.draft.length > 200) {
                             Text(
-                                "${state.draft.length}/4000",
-                                color = if (state.draft.length > 4000) Red else Faint, fontSize = 10.sp,
+                                "${state.draft.length}/3000",
+                                color = if (state.draft.length > 3000) Red else Faint, fontSize = 10.sp,
                             )
                             Spacer(Modifier.width(8.dp))
                         }
@@ -1992,7 +2275,7 @@ fun TaskScreen(state: AppState) {
                             }
                             Spacer(Modifier.width(8.dp))
                         }
-                        val canSend = state.draft.isNotBlank() && state.draft.length <= 4000
+                        val canSend = state.draft.isNotBlank() && state.draft.length <= 3000
                         Box(
                             Modifier.size(40.dp).clip(CircleShape)
                                 .background(if (canSend) Purple else Surface3)
@@ -2008,21 +2291,6 @@ fun TaskScreen(state: AppState) {
                         }
                     }
                 }
-            }
-            if (state.attachNote.isNotBlank()) {
-                Text(
-                    state.attachNote,
-                    color = Amber, fontSize = 10.sp, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                        .clickable { state.attachNote = "" },
-                )
-            }
-            if (state.running && state.gatewayHasToken) {
-                Text(
-                    "Gateway belum punya tombol stop — tugas yang jalan diteruskan sampai selesai, perintah baru masuk antrean.",
-                    color = Faint, fontSize = 10.sp, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                )
             }
         }
     }
@@ -2042,10 +2310,7 @@ private fun UserBubble(t: TaskItem) {
             }
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Chip(t.mode, Accent)
-                Spacer(Modifier.width(5.dp))
-                if (t.real) Chip("ASLI", Green) else Chip("DEMO", PurpleLight)
-                Spacer(Modifier.width(5.dp))
+                if (!t.real) { Chip("DEMO", PurpleLight); Spacer(Modifier.width(5.dp)) }
                 Text(
                     SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date(t.createdAt)),
                     color = Faint, fontSize = 10.sp,
@@ -2091,38 +2356,38 @@ private fun AgentBubble(row: ChatRow) {
 
 @Composable
 private fun ActivityChipRow(row: ChatRow, expanded: Boolean, onToggle: () -> Unit) {
-    val s = row.step ?: return
-    val member = MEMBERS.firstOrNull { it.name == s.who }
-    val color = if (s.text.contains("izin", ignoreCase = true)) Amber else (member?.color ?: Muted)
-    val isTool = s.text.startsWith("Tool:")
-    Row(Modifier.fillMaxWidth().padding(start = 38.dp)) {
-        Surface(
-            color = color.copy(alpha = 0.09f), shape = RoundedCornerShape(50),
-            border = BorderStroke(1.dp, color.copy(alpha = 0.30f)),
-            modifier = Modifier.clickable { onToggle() },
+    val steps = if (row.group.isNotEmpty()) row.group else listOfNotNull(row.step)
+    if (steps.isEmpty()) return
+    val running = row.task.status.startsWith("jalan")
+    Column(Modifier.fillMaxWidth().padding(start = 38.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).background(Surface2)
+                .clickable { onToggle() }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            if (running) { PulseDot(Amber, 6); Spacer(Modifier.width(6.dp)) }
+            Text(
+                if (running) steps.last().text.replace("\n", " ").take(64)
+                else "Aktivitas · ${steps.size} langkah",
+                color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                painterResource(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron),
+                if (expanded) "Tutup aktivitas" else "Lihat aktivitas",
+                tint = Faint, modifier = Modifier.size(12.dp),
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(4.dp))
+            Column(
+                Modifier.clip(RoundedCornerShape(14.dp)).background(Surface1)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    painterResource(if (isTool) R.drawable.ic_terminal else R.drawable.ic_bolt), null,
-                    tint = color, modifier = Modifier.size(12.dp),
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    "${s.who} · ${s.text.removePrefix("Tool: ").trim()}",
-                    color = color, fontSize = 11.sp,
-                    fontFamily = if (isTool) FontFamily.Monospace else FontFamily.Default,
-                    maxLines = if (expanded) Int.MAX_VALUE else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (s.text.length > 60) {
-                    Spacer(Modifier.width(3.dp))
-                    Icon(
-                        painterResource(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron), null,
-                        tint = color, modifier = Modifier.size(12.dp),
-                    )
+                for (st in steps) {
+                    Text("${st.who} · ${st.text}", color = Faint, fontSize = 11.sp, lineHeight = 15.sp)
                 }
             }
         }
@@ -2137,9 +2402,10 @@ private fun TaskFooter(t: TaskItem, copied: Boolean, onCopy: () -> Unit, onRetry
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Chip(
-            t.status.uppercase(),
-            when { failed -> Red; t.status.startsWith("selesai") -> Green; else -> Amber },
+        Text(
+            when { failed -> "Gagal"; t.status.contains("demo") -> "Selesai (demo)"; t.status.startsWith("selesai") -> "Selesai"; else -> t.status },
+            color = when { failed -> Red; t.status.startsWith("selesai") -> Green; else -> Amber },
+            fontSize = 11.sp, fontWeight = FontWeight.Bold,
         )
         Row(
             Modifier.clickable { onCopy() }.padding(vertical = 3.dp),
@@ -2147,7 +2413,7 @@ private fun TaskFooter(t: TaskItem, copied: Boolean, onCopy: () -> Unit, onRetry
         ) {
             Icon(painterResource(R.drawable.ic_copy), null, tint = if (copied) Green else Faint, modifier = Modifier.size(13.dp))
             Spacer(Modifier.width(3.dp))
-            Text(if (copied) "Kesalin" else "Salin hasil", color = if (copied) Green else Faint, fontSize = 11.sp)
+            Text(if (copied) "Kesalin" else "Salin", color = if (copied) Green else Faint, fontSize = 11.sp)
         }
         Row(
             Modifier.clickable { onRetry() }.padding(vertical = 3.dp),
@@ -2210,8 +2476,11 @@ fun SessionsScreen(state: AppState) {
     for (s in state.ocSessions) {
         all.add(SessionRow(s.id, "opencode", s.title, "sesi opencode direct · tap buat diff", "asli", s.updatedAt, "opencode"))
     }
-    for (s in state.sessions) {
-        all.add(SessionRow(s.id, s.lane, s.title, "contoh demo lokal", "demo", s.updatedAt, "demo"))
+    // Demo cuma tampil sebelum pairing; sesudah terhubung daftar = asli saja.
+    if (state.gwState != "terhubung") {
+        for (s in state.sessions) {
+            all.add(SessionRow(s.id, s.lane, s.title, "contoh demo lokal", "demo", s.updatedAt, "demo"))
+        }
     }
     val filtered = all
         .filter { filter == "Semua" || it.lane == filter || (filter == "Demo" && it.kind == "demo") }
@@ -2287,7 +2556,7 @@ fun SessionsScreen(state: AppState) {
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                for (f in listOf("Semua", "Muse", "jcode", "opencode", "Demo")) {
+                for (f in if (state.gwState == "terhubung") listOf("Semua", "Muse", "jcode", "opencode") else listOf("Semua", "Muse", "jcode", "opencode", "Demo")) {
                     val sel = filter == f
                     val count = all.count { f == "Semua" || it.lane == f || (f == "Demo" && it.kind == "demo") }
                     Surface(
@@ -2385,9 +2654,9 @@ fun SessionsScreen(state: AppState) {
                             member?.name ?: s.lane, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.width(5.dp))
-                        Chip(
-                            when (s.kind) { "gateway" -> "GATEWAY"; "opencode" -> "DIRECT"; else -> "DEMO" },
-                            when (s.kind) { "gateway" -> Green; "opencode" -> Accent; else -> PurpleLight },
+                        if (s.kind != "gateway") Chip(
+                            if (s.kind == "opencode") "DIRECT" else "DEMO",
+                            if (s.kind == "opencode") Accent else PurpleLight,
                         )
                     }
                     Text(
@@ -2465,12 +2734,13 @@ private val DEMO_DIFF = listOf(
 
 @Composable
 fun DiffScreen(state: AppState) {
+    var showDemo by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Diff / Approve", "Review perubahan dari tim sebelum diterima")
         if (state.ocPermissions.isNotEmpty() || state.ocDiff.isNotEmpty()) {
             DemoBanner("Bagian opencode di bawah ASLI dari server. Approval izin dikirim beneran ke server (sekali / tolak).")
         } else {
-            DemoBanner("Belum ada diff/izin asli dari opencode direct. Tugas via gateway hasilnya teks di tab Tugas (belum ada diff terstruktur/approve dari gateway). Diff contoh demo di bawah; approve/reject demo cuma catatan lokal.")
+            DemoBanner("Belum ada diff/izin asli. Hasil tugas gateway berupa teks + laporan di tab Tugas — diff terstruktur dari gateway belum ada, jadi approve di sini hanya untuk izin opencode direct.")
         }
         Spacer(Modifier.height(12.dp))
         // Izin asli yang menunggu keputusan (approval card beneran).
@@ -2546,12 +2816,13 @@ fun DiffScreen(state: AppState) {
                 }
             }
         }
-        if (state.ocDiff.isNotEmpty() || state.ocPermissions.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("Contoh demo di bawah ini bukan dari server:", color = Faint, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(Modifier.height(6.dp))
-        }
-        Card(
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (showDemo) "Sembunyikan contoh demo \u25b2" else "Lihat contoh tampilan diff (demo, bukan dari server) \u25bc",
+            color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp).clickable { showDemo = !showDemo }.padding(vertical = 6.dp),
+        )
+        if (showDemo) Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
             border = BorderStroke(1.dp, Border),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -2663,8 +2934,8 @@ fun LaneField(label: String, value: String, placeholder: String, secret: Boolean
 fun PairingScreen(state: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Pairing / Pengaturan", "Hubungkan HP ini ke tim AI kamu — sekali aja, pakai kode 6 angka")
-        // Penjelasan beda kode vs token (akar error 401 kemarin)
-        Card(
+        // Penjelasan beda kode vs token (akar error 401 kemarin) — cuma sebelum terhubung
+        if (state.gwState != "terhubung") Card(
             colors = CardDefaults.cardColors(containerColor = Purple.copy(alpha = 0.12f)),
             border = BorderStroke(1.dp, PurpleLight.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -2717,6 +2988,7 @@ fun PairingScreen(state: AppState) {
                         }
                     }
                 }
+                if (state.gwState != "terhubung") {
                 Spacer(Modifier.height(12.dp))
                 Text("1. Minta kode pairing 6 angka ke Muse (chat ini / bot Kuro). Kode berlaku sebentar dan cuma bisa dipakai sekali.", color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
                 Spacer(Modifier.height(4.dp))
@@ -2743,6 +3015,7 @@ fun PairingScreen(state: AppState) {
                     colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
                     modifier = Modifier.fillMaxWidth().height(50.dp),
                 ) { Text(if (state.gwState == "cek") "Menghubungkan\u2026" else "3. Hubungkan dengan kode ini", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                }
                 if (state.gwState == "gagal" && state.gwError.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
                     Card(colors = CardDefaults.cardColors(containerColor = Red.copy(alpha = 0.08f)),
@@ -2767,7 +3040,7 @@ fun PairingScreen(state: AppState) {
                 }
                 if (state.gwState == "terhubung") {
                     Spacer(Modifier.height(8.dp))
-                    Text("Beres \u2014 token permanen sudah tersimpan terenkripsi di HP ini. Kode 6 angka tadi sudah hangus, nggak perlu disimpan.", color = Green, fontSize = 11.sp, lineHeight = 14.sp)
+                    Text("Beres \u2014 token tersimpan terenkripsi di HP ini." + (if (state.gwKrumContext) " Konteks Krum aktif: semua agent tahu peran + ketuanya." else " Gateway versi lama: konteks Krum belum aktif.") + (if (state.gwVersion.isNotBlank()) " Gateway v${state.gwVersion}." else ""), color = Green, fontSize = 11.sp, lineHeight = 14.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                         OutlinedButton(onClick = { state.checkGateway() }, border = BorderStroke(1.dp, Green),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
@@ -2929,6 +3202,7 @@ fun PairingScreen(state: AppState) {
 @Composable
 fun UpdateCard(state: AppState) {
     val release = state.updRelease
+    var confirmApprove by remember { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = Surface1),
         border = BorderStroke(
@@ -3057,10 +3331,69 @@ fun UpdateCard(state: AppState) {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "Update in-app bekerja mulai v1.5.0 (versi yang memuat updater ini). " +
-                    "APK update diverifikasi package, versionCode lebih tinggi, dan tanda tangan stabil Krum sebelum installer dibuka.",
+                "APK update diverifikasi package, versionCode lebih tinggi, dan tanda tangan stabil Krum sebelum installer dibuka.",
                 color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
             )
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = Border)
+            Spacer(Modifier.height(12.dp))
+            Text("Update oleh tim agent (aman)", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Tim boleh mengaudit + mengusulkan update Krum, tapi tidak bisa merilis sendiri. " +
+                    "Alurnya: 1) minta usulan \u2192 tim lapor di Tugas, 2) kamu approve di sini \u2192 " +
+                    "Muse siapkan branch/PR + release draft (CI hijau), 3) rilis final + install tetap kamu yang putuskan lewat updater di atas.",
+                color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { state.requestUpdateProposal() },
+                    enabled = state.gwState == "terhubung",
+                    colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                    modifier = Modifier.weight(1f),
+                ) { Text("Minta usulan update", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    onClick = { confirmApprove = true },
+                    enabled = state.gwState == "terhubung",
+                    border = BorderStroke(1.dp, Green),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
+                    modifier = Modifier.weight(1f),
+                ) { Text("Approve & siapkan", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            }
+            if (state.gwState != "terhubung") {
+                Spacer(Modifier.height(6.dp))
+                Text("Hubungkan gateway dulu (kode pairing di atas) buat minta usulan ke tim.", color = Amber, fontSize = 11.sp)
+            }
+            if (confirmApprove) {
+                Dialog(onDismissRequest = { confirmApprove = false }) {
+                    Surface(color = Surface1, shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Border)) {
+                        Column(Modifier.padding(18.dp)) {
+                            Text("Approve update disiapkan?", color = Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Muse (ketua) akan mengerjakan usulan update terakhir, verifikasi CI, lalu menyiapkan branch/PR + release DRAFT. " +
+                                    "Tidak ada rilis publik yang terbit dari tombol ini — publikasi + install tetap keputusanmu.",
+                                color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { confirmApprove = false },
+                                    border = BorderStroke(1.dp, Border),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Muted),
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Batal", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                Button(
+                                    onClick = { confirmApprove = false; state.approveUpdateRelease() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF052E12)),
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Approve", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
