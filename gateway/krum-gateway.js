@@ -11,7 +11,24 @@
 //
 // Env: KRUM_TOKEN (wajib, >=32 char), KRUM_PORT (7643),
 // KRUM_BOT_DIR (~/muse2bot), KRUM_STATE (tasks.json), KRUM_TEAM_STATE
-// (team.json: memori tim bersama + handoff + keputusan + file disentuh).
+// (team.json: memori tim bersama + handoff + keputusan + file disentuh),
+// KRUM_MOLI_BIN (~/tools/bin/moli).
+//
+// Tool Moli (gateway v1.8.0, perintah owner "install buat krum"):
+// Moli (lexmount/moli, browser headless Rust) terpasang di VPS gateway
+// ini, BUKAN di APK. Tim/app memakainya lewat endpoint token-gated
+// yang sama dengan auth gateway (tidak ada jalur tanpa auth):
+//   GET  /moli                     -> info versi/mode
+//   POST /moli {url, mode?, timeoutMs?}
+//     mode: markdown (default) | screenshot | screenshot_full
+//     -> {ok,url,mode,ms,content|image:{mime,bytes,data base64}}
+// SSRF guard: http/https saja, port 80/443 saja, tanpa kredensial di
+// URL, host localhost/.local/.internal + IP private/loopback/link-
+// local/metadata ditolak, DNS hasil resolve ikut dicek, dan Moli
+// sendiri dipanggil dengan --block-private-networks (lapis kedua).
+// Rate limit 10/menit/IP, maks 2 proses Moli bersamaan, timeout
+// readiness 5-30 dtk (default 18), output dipotong (markdown maks
+// 20k char, PNG maks 4 MB). Login rapuh/SPA berat bukan jagonya.
 //
 // v1.6.0 pola OpenMausBot (Apache-2.0; pola, bukan salin kode): satu
 // harness server memiliki semua lane, agent = kontak di satu thread,
@@ -29,21 +46,6 @@
 // VPS lain tidak memegang file-nya; ketua bisa delegasikan
 // deskripsi/temuan dari gambar).
 //
-// Usulan Update tim (v1.8.0): alur mulus dari dalam app.
-// POST /proposals/request -> tugas audit ke Muse ketua; ketua wajib
-// balas format terstruktur (JUDUL/ALASAN/RENCANA/RISIKO per usulan,
-// pisah '---') yang di-parse gateway jadi usulan status pending.
-// POST /proposals {title,reason,plan,risk} = tim mengajukan langsung.
-// Owner tap Approve/Reject di app:
-// POST /proposals/:id/approve -> tugas gateway NYATA ke Muse ketua
-// (delegasi jcode/opencode), status working + progress langkah tugas,
-// hasil akhir (ringkasan diff/CI/versi draft) balik status done buat
-// owner nilai. POST /proposals/:id/reject -> rejected, tidak dikerjakan.
-// GUARDRAIL KERAS: gateway tidak pegang kredensial GitHub dan tidak
-// pernah merilis; prompt approve melarang rilis publik/tag/merge main
-// otomatis — hasil akhir selalu draft/usulan, rilis + install tetap
-// keputusan owner via updater in-app. Store proposals.json (600).
-//
 // Pairing (v1.3.0): owner TIDAK menempel token permanen di HP.
 // `node krum-gateway.js pair-code [menit]` membuat kode 6 angka sekali
 // pakai (hash sha256 di pair.json chmod 600, expiry default 10 menit,
@@ -56,6 +58,8 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const os = require('os')
+const dns = require('dns').promises
+const { execFile } = require('child_process')
 
 const PORT = Number(process.env.KRUM_PORT) || 7643
 const TOKEN = process.env.KRUM_TOKEN || ''
@@ -145,6 +149,110 @@ function saveImage(img) {
   const file = path.join(dir, name)
   fs.writeFileSync(file, img.buf, { mode: 0o600 })
   return { name, mime: img.mime, bytes: img.buf.length, path: file }
+}
+
+// --- Tool Moli (gateway v1.8.0): fetch/scrape/screenshot URL publik ---
+// Pola SSRF guard sama dengan .ssweb SUPERMUSEBOT (aaa-ssweb.js),
+// diperketat buat endpoint: port 80/443 saja + tanpa kredensial URL.
+const MOLI_BIN = process.env.KRUM_MOLI_BIN || path.join(os.homedir(), 'tools/bin/moli')
+const MOLI_MODES = ['markdown', 'screenshot', 'screenshot_full']
+let moliVersion = null
+execFile(MOLI_BIN, ['--version'], { timeout: 5000 }, (err, out) => {
+  if (!err) moliVersion = String(out || '').trim() || null
+})
+let moliActive = 0
+function isPrivateIp(ip) {
+  if (!ip) return true
+  const s = String(ip).toLowerCase().replace(/^\[|\]$/g, '')
+  if (s === '::1' || s === '::' || s.startsWith('fe8') || s.startsWith('fe9')
+    || s.startsWith('fea') || s.startsWith('feb') // fe80::/10 link-local
+    || s.startsWith('fc') || s.startsWith('fd')) return true // fc00::/7 ULA
+  // IPv4-mapped IPv6 (::ffff:a.b.c.d atau bentuk hex ::ffff:7f00:1)
+  const mapped = s.match(/^::ffff:(.+)$/)
+  if (mapped) {
+    const tail = mapped[1]
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(tail)) return isPrivateIp(tail)
+    const hex = tail.split(':')
+    if (hex.length === 2) {
+      const n = hex.map((h) => parseInt(h, 16))
+      if (n.every((v) => Number.isFinite(v) && v >= 0 && v <= 0xffff)) {
+        return isPrivateIp([n[0] >> 8, n[0] & 255, n[1] >> 8, n[1] & 255].join('.'))
+      }
+    }
+    return true
+  }
+  const p = s.split('.').map(Number)
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  const [a, b] = p
+  return a === 10 || a === 127 || a === 0
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 169 && b === 254) // link-local + metadata cloud
+    || (a === 100 && b >= 64 && b <= 127) // CGNAT
+    || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19))
+    || a >= 240 // reserved + broadcast
+}
+async function validatePublicUrl(raw) {
+  let u
+  let s = String(raw || '').trim()
+  if (s && !/^https?:\/\//i.test(s)) s = 'https://' + s
+  try { u = new URL(s) } catch { return { error: 'URL tidak valid' } }
+  if (!/^https?:$/.test(u.protocol)) return { error: 'cuma URL http/https yang boleh' }
+  if (u.username || u.password) return { error: 'URL berkredensial ditolak' }
+  if (u.port && u.port !== '80' && u.port !== '443') return { error: 'cuma port 80/443 yang boleh' }
+  const host = u.hostname.toLowerCase()
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') || !host.includes('.')) {
+    // Host IPv6 publik tidak mengandung titik; loloskan ke cek IP di bawah.
+    if (!host.includes(':')) return { error: 'host internal/localhost ditolak' }
+  }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
+    if (isPrivateIp(host)) return { error: 'IP private/loopback/metadata ditolak' }
+    return { url: u.toString() }
+  }
+  try {
+    const addrs = await dns.lookup(host, { all: true })
+    if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) {
+      return { error: 'host mengarah ke jaringan internal, ditolak' }
+    }
+  } catch { return { error: 'host tidak ketemu (DNS gagal)' } }
+  return { url: u.toString() }
+}
+// -> {status, body} siap send(). Tidak pernah melempar.
+async function runMoli(rawUrl, mode, timeoutMs) {
+  const v = await validatePublicUrl(rawUrl)
+  if (v.error) return { status: 400, body: { error: v.error } }
+  if (!fs.existsSync(MOLI_BIN)) return { status: 503, body: { error: 'Moli belum terpasang di VPS gateway (' + MOLI_BIN + ')' } }
+  if (moliActive >= 2) return { status: 429, body: { error: 'lagi ada 2 proses Moli jalan, coba sebentar lagi' } }
+  const t = Math.min(30_000, Math.max(5_000, Number(timeoutMs) || 18_000))
+  const started = Date.now()
+  moliActive++
+  try {
+    const buf = await new Promise((resolve, reject) => {
+      execFile(MOLI_BIN, [
+        'fetch', '-d', mode, '--lazy', '--viewport', '1280x800',
+        '--block-private-networks', '-t', String(t), v.url,
+      ], { timeout: t + 10_000, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' }, (err, stdout, stderr) => {
+        if (err) {
+          const detail = String(stderr || '').replace(/\s+/g, ' ').trim().slice(0, 300)
+          return reject(new Error(detail || (err.killed ? 'Moli timeout' : 'Moli gagal: ' + err.message)))
+        }
+        resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || ''))
+      })
+    })
+    const ms = Date.now() - started
+    if (mode === 'markdown') {
+      const text = buf.toString('utf8')
+      return { status: 200, body: { ok: true, url: v.url, mode, ms, truncated: text.length > 20_000, content: text.slice(0, 20_000) } }
+    }
+    const isPng = buf.length > 1000 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    if (!isPng) return { status: 502, body: { error: 'Moli tidak menghasilkan PNG valid (' + buf.length + ' byte)' } }
+    if (buf.length > 4 * 1024 * 1024) return { status: 502, body: { error: 'screenshot terlalu besar (' + buf.length + ' byte, maks 4 MB) — coba mode screenshot (bukan full)' } }
+    return { status: 200, body: { ok: true, url: v.url, mode, ms, image: { mime: 'image/png', bytes: buf.length, data: buf.toString('base64') } } }
+  } catch (e) {
+    return { status: 502, body: { error: String(e.message || e).slice(0, 400) } }
+  } finally {
+    moliActive--
+  }
 }
 
 let tasks = []
@@ -325,6 +433,11 @@ function krumContext(lane, mode, models) {
     'dari konteks ini, jangan bilang tidak tahu.\n' + role + '\n' +
     'Laporan: ringkas, Bahasa Indonesia, hasil nyata + bukti verifikasi (file/commit/CI/' +
     'versi bila ada) + risiko/sisa kerja. Gagal = bilang gagal + sebabnya, jangan pura-pura selesai.\n' +
+    'Tool web Moli (browser headless Rust) terpasang di VPS gateway Krum: endpoint ' +
+    'token-gated POST /moli {url, mode: markdown|screenshot|screenshot_full} buat ' +
+    'fetch/scrape/screenshot URL publik (SSRF guard: private/localhost/metadata ' +
+    'ditolak). Muse juga punya moli lokal di VM. Butuh isi/screenshot halaman web, ' +
+    'pakai Moli dulu sebelum browser berat; login rapuh/SPA berat bisa gagal, bilang jujur.\n' +
     KRUM_UPDATE_RULE + '\n[/KONTEKS KRUM]\n\n'
 }
 
@@ -455,7 +568,6 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
   catch (e) { task.status = 'failed'; task.error = String(e.message || e); save() }
   return task
 }
-
 
 // --- Usulan Update tim (v1.8.0): proposals.json persisten (600, atomik) ---
 let proposals = []
@@ -623,7 +735,28 @@ const server = http.createServer((req, res) => {
     return send(res, 200, { ok: true, version: VERSION, source: 'kurasi RawRouter gateway (diverifikasi dari opencode models + config jcode di VPS agent 2026-12-22); model custom boleh', lanes: MODELS })
   }
   if (route === '/status' && req.method === 'GET') {
-    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, lanes: laneStatus(), ts: Date.now() })
+    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
+  }
+  if (route === '/moli' && req.method === 'GET') {
+    return send(res, 200, {
+      ok: true, available: !!moliVersion, version: moliVersion, modes: MOLI_MODES,
+      usage: 'POST /moli {url, mode?: markdown|screenshot|screenshot_full, timeoutMs?: 5000-30000} (Bearer token gateway)',
+      limits: 'URL publik http/https port 80/443 saja; private/localhost/metadata ditolak; 10/menit/IP; maks 2 proses bersamaan; markdown maks 20k char; PNG maks 4 MB base64',
+    })
+  }
+  if (route === '/moli' && req.method === 'POST') {
+    if (rateLimited(ip, 'moli', 10)) return send(res, 429, { error: 'rate limit Moli (10/menit)' })
+    let body = ''
+    req.on('data', (d) => { body += d; if (body.length > 8192) req.destroy() })
+    req.on('end', async () => {
+      let o; try { o = JSON.parse(body) } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      const mode = o.mode == null ? 'markdown' : String(o.mode)
+      if (!MOLI_MODES.includes(mode)) return send(res, 400, { error: 'mode harus markdown|screenshot|screenshot_full' })
+      if (!o.url) return send(res, 400, { error: 'url wajib' })
+      const r = await runMoli(o.url, mode, o.timeoutMs)
+      send(res, r.status, r.body)
+    })
+    return
   }
   if (route === '/team' && req.method === 'GET') return send(res, 200, pubTeam())
   if (route === '/thread' && req.method === 'GET') {
@@ -680,7 +813,6 @@ const server = http.createServer((req, res) => {
     })
     return
   }
-
   if (route === '/proposals' && req.method === 'GET') {
     syncProposals()
     return send(res, 200, { ok: true, version: VERSION, proposals: [...proposals].reverse().slice(0, 30).map(pubProposal) })
