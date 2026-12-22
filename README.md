@@ -13,6 +13,20 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+> **Status v1.8.0: tim bisa update + mengembangkan Krum sendiri,
+> mulus dari dalam app** — kartu **Usulan Update tim** (tab Pairing):
+> tim audit + mengajukan usulan terstruktur (judul/alasan/rencana/
+> risiko) yang muncul di app, owner tap **Approve/Reject**; approve =
+> tugas gateway nyata ke Muse ketua (delegasi jcode/opencode),
+> progress tampil, hasil (ringkasan diff/CI/versi draft) balik ke
+> app buat owner nilai. **Guardrail keras: tidak ada rilis publik/
+> tag/merge main otomatis** — hasil akhir selalu draft/usulan, rilis
+> + install keputusan owner via updater in-app, signing stabil
+> v1.5.0+ tidak diganti. Attachment foto kini gabung di basis
+> orange/obsidian (sebelumnya jalur terpisah). Gateway v1.8.0:
+> `GET/POST /proposals`, `POST /proposals/request`,
+> `POST /proposals/:id/approve|reject` (store `proposals.json`).
+>
 > **Status v1.7.0 (BIG UPDATE rebranding + redesign): SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
 > (satu pintu HTTPS token-gated di VPS bot): **Muse** ketua via
 > antrean watcher SUPERMUSEBOT, **jcode** + **opencode** anggota via
@@ -26,7 +40,7 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ## Download
 
-APK v1.7.0 (rebranding monogram K + redesign obsidian/ember-orange): **[krum-v1.7.0.apk](https://github.com/azerodesign/krum/releases/download/v1.7.0/krum-v1.7.0.apk)** — pengguna v1.5.0+ bisa update dari dalam app
+APK v1.8.0 (Usulan Update tim approve/reject di app + attachment foto di basis orange/obsidian): **[krum-v1.8.0.apk](https://github.com/azerodesign/krum/releases/download/v1.8.0/krum-v1.8.0.apk)** — pengguna v1.5.0+ bisa update dari dalam app
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
@@ -52,6 +66,30 @@ Dua mode perintah:
   satu-satu, kayak kontak biasa.
 
 ## Fitur
+
+- **Usulan Update tim (v1.8.0)** — alur self-update tim di dalam
+  app: **Minta usulan update** mengirim tugas audit ke Muse ketua
+  (delegasi pengecekan jcode/opencode), ketua balas format
+  terstruktur `JUDUL/ALASAN/RENCANA/RISIKO` yang di-parse gateway
+  jadi kartu usulan `pending` di tab Pairing (tim juga bisa
+  mengajukan langsung via `POST /proposals`). Owner **Approve**
+  (dialog konfirmasi) = gateway membuat tugas nyata ke ketua
+  mengerjakan usulan itu; kartu menampilkan progress langkah +
+  status `working`, lalu hasil akhir `done` (ringkasan diff/CI/
+  versi draft) buat dinilai owner, plus tombol **Lihat di Tugas**.
+  **Reject** menutup usulan tanpa pengerjaan. Double-approve/reject
+  usulan non-pending ditolak gateway (409). Guardrail: prompt
+  approve + konteks gateway melarang rilis publik/tag/merge main
+  otomatis; gateway tidak pegang kredensial GitHub; hasil selalu
+  branch/PR/release **draft**, publikasi + install tetap owner.
+- **Attachment foto (v1.8.0, gabung basis orange)** — lampirkan satu
+  foto dari composer Tugas (photo picker Android, tanpa izin
+  galeri), preview thumbnail + batal, caption opsional. Hanya mode
+  **Tim penuh / Muse aja**: foto di-resize maks 2048px +
+  re-encode di HP (EXIF/GPS terbuang), gateway memvalidasi magic
+  bytes + maks 6 MB, menyimpan ke media-inbox, antrean Muse
+  menyebut `[GAMBAR: path]` sehingga watcher membacanya di VM.
+  Mode jcode/opencode langsung menolak jujur, foto tetap terlampir.
 
 - **Rebranding + redesign (v1.7.0, big update)** — identitas utama
   **monogram K** vektor (stem + leg ivory hangat, arm ember-orange;
