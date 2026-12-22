@@ -1,0 +1,50 @@
+# Krum — Android debug APK (GitHub Actions).
+# Pola sama dengan jcode-mobile/Kadan: setup-gradle (bukan gradlew,
+# wrapper jar tidak di-commit), SDK dari runner, compileSdk/targetSdk 34.
+name: Android Debug APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure Android SDK packages
+        run: |
+          SDKMANAGER=""
+          for DIR in "$ANDROID_HOME/cmdline-tools/latest" "$ANDROID_HOME/cmdline-tools/16.0"; do
+            if [ -x "$DIR/bin/sdkmanager" ]; then SDKMANAGER="$DIR/bin/sdkmanager"; break; fi
+          done
+          if [ -z "$SDKMANAGER" ]; then echo "sdkmanager not found under \$ANDROID_HOME/cmdline-tools"; exit 1; fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: krum-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
