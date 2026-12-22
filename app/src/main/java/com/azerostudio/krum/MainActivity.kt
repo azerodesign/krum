@@ -65,7 +65,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,11 +80,11 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Krum v1.2.0 — app Android buat ngendaliin tim AI barengan:
+ * Krum v1.3.0 — app Android buat ngendaliin tim AI barengan:
  * Muse ketua tim (mecah tugas + verifikasi), jcode & opencode anggota
  * yang ngerjain. User kasih perintah, tim yang jalan.
  *
- * v1.2.0: SEMUA lane TERHUBUNG ASLI via krum-gateway (satu pintu HTTPS
+ * v1.3.0: SEMUA lane TERHUBUNG ASLI via krum-gateway (satu pintu HTTPS
  * token-gated di VPS bot — lihat KrumGatewayClient.kt + gateway/):
  * Muse via antrean watcher, jcode & opencode via bridge VM ke VPS
  * agent. Semua mode asli kalau gateway ter-pairing. Tanpa pairing
@@ -186,12 +189,15 @@ class AppState(private val context: Context) {
     var opencodeHasToken by mutableStateOf(TokenStore.has(context, "opencode"))
     var pairingSaved by mutableStateOf(false)
 
-    // --- gateway Krum (v1.2.0): satu pairing buat semua lane ---
+    // --- gateway Krum (v1.3.0): satu pairing buat semua lane ---
     var gatewayAddr by mutableStateOf(prefs.getString("gateway_addr", "https://supermuse.kisora.tech/krum") ?: "")
     var gatewayToken by mutableStateOf("")
     var gatewayHasToken by mutableStateOf(TokenStore.has(context, "gateway"))
     var gwState by mutableStateOf(if (gatewayHasToken) "cek" else "belum")
     var gwError by mutableStateOf("")
+    var pairCode by mutableStateOf("")
+    var showAdvanced by mutableStateOf(false)
+    var gwLastCheck by mutableStateOf("")
     val gwLanes = mutableStateListOf<GwLane?>(null, null, null)
     val gwSessions = mutableStateListOf<GwSession>()
 
@@ -219,21 +225,29 @@ class AppState(private val context: Context) {
         seedSessions()
         if (gatewayHasToken) checkGateway()
         if (opencodeAddr.isNotBlank()) checkOpencode()
+        // Status lane realtime: cek ulang diam-diam tiap 30 detik.
+        val tick = object : Runnable {
+            override fun run() {
+                if (gatewayHasToken) checkGateway(silent = true)
+                main.postDelayed(this, 30_000)
+            }
+        }
+        main.postDelayed(tick, 30_000)
     }
 
     private fun gwClient(): KrumGatewayClient =
         KrumGatewayClient(gatewayAddr, TokenStore.read(context, "gateway"))
 
     /** Tes koneksi asli ke gateway: GET /status dengan token pairing. */
-    fun checkGateway() {
+    fun checkGateway(silent: Boolean = false) {
         if (!gatewayHasToken) { gwState = "belum"; return }
-        gwState = "cek"; gwError = ""
+        if (!silent) { gwState = "cek"; gwError = "" }""
         bg {
             try {
                 val lanes = gwClient().status()
                 val sess = try { gwClient().sessions() } catch (_: Exception) { emptyList() }
                 main.post {
-                    gwState = "terhubung"
+                    gwState = "terhubung"; gwError = ""; gwLastCheck = now()
                     listOf("Muse", "jcode", "opencode").forEachIndexed { i, id ->
                         gwLanes[i] = lanes[id]
                         memberStatus[i] = when (lanes[id]?.state) {
@@ -243,7 +257,7 @@ class AppState(private val context: Context) {
                     gwSessions.clear(); gwSessions.addAll(sess)
                 }
             } catch (e: Exception) {
-                main.post { gwState = "gagal"; gwError = e.message ?: "gagal terhubung gateway" }
+                main.post { gwState = "gagal"; gwError = e.message ?: "gagal terhubung gateway"; gwLastCheck = now() }
             }
         }
     }
@@ -347,12 +361,33 @@ class AppState(private val context: Context) {
         )
     }
 
+    /** Langkah utama pairing: tukar kode 6 digit sekali pakai jadi token permanen (otomatis, tersimpan terenkripsi). */
+    fun pairWithCode() {
+        val code = pairCode.filter { it.isDigit() }
+        prefs.edit().putString("gateway_addr", gatewayAddr.trim()).apply()
+        if (code.length != 6) {
+            gwState = "gagal"
+            gwError = "Kode pairing harus 6 angka. Kode ini BUKAN token permanen — minta kode baru ke Muse/bot, lalu masukkan di sini sebelum kedaluwarsa."
+            return
+        }
+        gwState = "cek"; gwError = ""
+        bg {
+            try {
+                val token = KrumGatewayClient(gatewayAddr, "").pair(code)
+                TokenStore.write(context, "gateway", token)
+                main.post { pairCode = ""; gatewayHasToken = true; pairingSaved = true; checkGateway() }
+            } catch (e: Exception) {
+                main.post { gwState = "gagal"; gwError = e.message ?: "kode pairing ditolak" }
+            }
+        }
+    }
+
     fun savePairing() {
         prefs.edit().putString("gateway_addr", gatewayAddr.trim()).apply()
         val gwInput = gatewayToken.trim()
         gatewayToken = ""
         if (gwInput.isNotBlank() && gwInput.replace(" ", "").all { it.isDigit() } && gwInput.replace(" ", "").length <= 8) {
-            // Kode pairing sekali pakai -> tukar jadi token asli.
+            // Diisi kode 6 angka di field token? Itu kode pairing — tukar otomatis, jangan simpan sebagai token.
             gwState = "cek"; gwError = ""
             bg {
                 try {
@@ -383,7 +418,7 @@ class AppState(private val context: Context) {
     fun clearToken(lane: String) {
         TokenStore.clear(context, lane)
         when (lane) {
-            "gateway" -> { gatewayHasToken = false; gatewayToken = ""; gwState = "belum" }
+            "gateway" -> { gatewayHasToken = false; gatewayToken = ""; pairCode = ""; gwState = "belum"; gwError = ""; gwLastCheck = ""; for (i in gwLanes.indices) gwLanes[i] = null }
             "claude" -> { claudeHasToken = false; claudeToken = "" }
             "jcode" -> { jcodeHasToken = false; jcodeToken = "" }
             else -> { opencodeHasToken = false; opencodeToken = "" }
@@ -735,7 +770,7 @@ fun KrumApp(state: AppState) {
                 Text("Krum", color = Fg, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                 Text("Kumi memimpin, kru mengerjakan.", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
-                Chip("v1.2.0 · Muse + jcode + opencode via gateway", Amber)
+                Chip("v1.3.0 · Muse + jcode + opencode via gateway", Amber)
             }
         }
         return
@@ -842,7 +877,7 @@ fun TeamScreen(state: AppState) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Krum", color = Fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
-                        Chip("v1.2.0", Amber)
+                        Chip("v1.3.0", Amber)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -858,7 +893,7 @@ fun TeamScreen(state: AppState) {
                                 "gagal" -> "gateway GAGAL"
                                 else -> "gateway BELUM PAIRING"
                             },
-                            if (state.gwState == "terhubung") Green else Red,
+                            when (state.gwState) { "terhubung" -> Green; "cek" -> Amber; "gagal" -> Red; else -> PurpleLight },
                         )
                         if (state.ocState == "terhubung") Chip("opencode direct v${state.ocVersion}", Green)
                         Chip(if (state.running) "kerja" else "idle", if (state.running) Amber else PurpleLight)
@@ -867,7 +902,7 @@ fun TeamScreen(state: AppState) {
                 }
             }
         }
-        item { Spacer(Modifier.height(10.dp)); DemoBanner(when (state.gwState) { "terhubung" -> "Semua lane ASLI via krum-gateway: Muse ketua, jcode + opencode anggota."; "gagal" -> "Gateway gagal: " + state.gwError; "cek" -> "Ngecek koneksi gateway…"; else -> "Belum pairing gateway: isi token gateway di tab Pairing biar semua lane asli. Tanpa itu mode selain opencode direct masih DEMO." }) }
+        item { Spacer(Modifier.height(10.dp)); DemoBanner(when (state.gwState) { "terhubung" -> "Semua lane ASLI via krum-gateway: Muse ketua, jcode + opencode anggota."; "gagal" -> "Gateway gagal: " + state.gwError; "cek" -> "Ngecek koneksi gateway…"; else -> "Belum pairing gateway: masukkan kode pairing 6 angka di tab Pairing biar semua lane asli. Tanpa itu mode selain opencode direct masih DEMO." }) }
         item {
             Text(
                 "Anggota tim", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -905,7 +940,7 @@ fun TeamScreen(state: AppState) {
                                 state.gwState == "gagal" -> "Gateway gagal: " + state.gwError
                                 m.id == "opencode" && state.ocState == "terhubung" ->
                                     "TERHUBUNG direct ke opencode serve v${state.ocVersion} (gateway belum pairing)"
-                                else -> "BELUM PAIRING gateway — isi token di tab Pairing"
+                                else -> "BELUM PAIRING — masukkan kode 6 angka di tab Pairing"
                             },
                             color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
                         )
@@ -1494,47 +1529,143 @@ fun LaneField(label: String, value: String, placeholder: String, secret: Boolean
 @Composable
 fun PairingScreen(state: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Header("Pairing / Pengaturan", "Alamat server + token per lane, disimpan lokal di HP")
-        DemoBanner("Satu pairing gateway = semua lane asli (Muse + jcode + opencode) lewat HTTPS. Token gateway ambil dari file di VPS bot (lihat README), jangan sebar. Pairing per-lane di bawah opsional (opencode direct).")
+        Header("Pairing / Pengaturan", "Hubungkan HP ini ke tim AI kamu — sekali aja, pakai kode 6 angka")
+        // Penjelasan beda kode vs token (akar error 401 kemarin)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Purple.copy(alpha = 0.12f)),
+            border = BorderStroke(1.dp, PurpleLight.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.kumi_logo), contentDescription = "Kumi",
+                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Kode pairing \u2260 token", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("Kode 6 angka = sekali pakai, buat login pertama. Token permanen dibuatkan otomatis oleh gateway dan disimpan terenkripsi di HP — kamu nggak perlu lihat/tempel token sama sekali.",
+                        color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                }
+            }
+        }
         Spacer(Modifier.height(12.dp))
 
         Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
-            border = BorderStroke(1.dp, if (state.gwState == "terhubung") Green.copy(alpha = 0.45f) else Border),
+            border = BorderStroke(1.dp, when (state.gwState) { "terhubung" -> Green.copy(alpha = 0.5f); "gagal" -> Red.copy(alpha = 0.5f); else -> Border }),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
-            Column(Modifier.padding(12.dp)) {
+            Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(R.drawable.ic_link), null, tint = Green, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Gateway Krum", color = Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(6.dp))
-                    Text("semua lane", color = Green, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text("Gateway Krum", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Satu koneksi = Muse + jcode + opencode asli", color = Faint, fontSize = 10.sp)
+                    }
                     Chip(when (state.gwState) {
-                        "terhubung" -> "TERHUBUNG"; "cek" -> "NGECEK…"
+                        "terhubung" -> "TERHUBUNG"; "cek" -> "NGECEK\u2026"
                         "gagal" -> "GAGAL"; else -> "BELUM PAIRING"
-                    }, if (state.gwState == "terhubung") Green else Red)
+                    }, when (state.gwState) { "terhubung" -> Green; "cek" -> Amber; "gagal" -> Red; else -> PurpleLight })
                 }
-                Spacer(Modifier.height(10.dp))
-                LaneField("Alamat gateway", state.gatewayAddr, "https://supermuse.kisora.tech/krum", false) { state.gatewayAddr = it; state.pairingSaved = false }
-                LaneField("Token gateway", state.gatewayToken, if (state.gatewayHasToken) "•••••• tersimpan — isi buat ganti" else "token dari ~/krum-gateway/.env di VPS bot", true) { state.gatewayToken = it; state.pairingSaved = false }
-                if (state.gatewayHasToken) Text("Hapus token tersimpan", color = Red, fontSize = 11.sp, modifier = Modifier.clickable { state.clearToken("gateway") }.padding(bottom = 8.dp))
-                Text("Token = akses penuh ke tim agent kamu. Tersimpan terenkripsi di HP, dikirim cuma sebagai Bearer ke alamat gateway di atas (HTTPS).", color = Faint, fontSize = 10.sp, lineHeight = 13.sp)
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { state.savePairing() }, border = BorderStroke(1.dp, Green),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
-                    modifier = Modifier.fillMaxWidth()) { Text("Simpan + tes koneksi gateway", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                if (state.gwState == "gagal" && state.gwError.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp)); Text(state.gwError, color = Red, fontSize = 11.sp, lineHeight = 14.sp)
+                if (state.gwLastCheck.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("Terakhir dicek ${state.gwLastCheck} \u00b7 status lane diperbarui otomatis tiap 30 detik", color = Faint, fontSize = 10.sp)
                 }
                 if (state.gwState == "terhubung") {
+                    Spacer(Modifier.height(10.dp))
+                    for ((i, m) in MEMBERS.withIndex()) {
+                        Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor(state.memberStatus[i])))
+                            Spacer(Modifier.width(8.dp))
+                            Text(m.name, color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(84.dp))
+                            Text(state.memberStatus[i].uppercase(), color = statusColor(state.memberStatus[i]), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(8.dp))
+                            Text(state.gwLanes[i]?.detail ?: "", color = Faint, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("1. Minta kode pairing 6 angka ke Muse (chat ini / bot Kuro). Kode berlaku sebentar dan cuma bisa dipakai sekali.", color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("2. Masukkan kodenya di sini:", color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = state.pairCode,
+                    onValueChange = { state.pairCode = it.filter { c -> c.isDigit() }.take(6) },
+                    placeholder = { Text("000000", color = Faint, fontSize = 26.sp, fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+                        focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
+                        focusedTextColor = Fg, unfocusedTextColor = Fg,
+                    ),
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 26.sp, fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center, letterSpacing = 8.sp),
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { state.pairWithCode() },
+                    enabled = state.pairCode.length == 6 && state.gwState != "cek",
+                    colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                ) { Text(if (state.gwState == "cek") "Menghubungkan\u2026" else "3. Hubungkan dengan kode ini", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                if (state.gwState == "gagal" && state.gwError.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Card(colors = CardDefaults.cardColors(containerColor = Red.copy(alpha = 0.08f)),
+                        border = BorderStroke(1.dp, Red.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text("Belum terhubung", color = Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(state.gwError, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { state.checkGateway() }, border = BorderStroke(1.dp, Accent),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                                    modifier = Modifier.weight(1f)) { Text("Tes ulang", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                if (state.gatewayHasToken) OutlinedButton(onClick = { state.clearToken("gateway") }, border = BorderStroke(1.dp, Red),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
+                                    modifier = Modifier.weight(1f)) { Text("Hapus token lama", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("Minta kode baru: chat Muse \"minta kode pairing Krum\" \u2014 kode lama otomatis batal begitu kode baru dibuat.", color = Faint, fontSize = 10.sp, lineHeight = 13.sp)
+                        }
+                    }
+                }
+                if (state.gwState == "terhubung") {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Beres \u2014 token permanen sudah tersimpan terenkripsi di HP ini. Kode 6 angka tadi sudah hangus, nggak perlu disimpan.", color = Green, fontSize = 11.sp, lineHeight = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                        OutlinedButton(onClick = { state.checkGateway() }, border = BorderStroke(1.dp, Green),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
+                            modifier = Modifier.weight(1f)) { Text("Tes ulang koneksi", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        OutlinedButton(onClick = { state.clearToken("gateway") }, border = BorderStroke(1.dp, Red),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
+                            modifier = Modifier.weight(1f)) { Text("Putuskan / hapus token", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(if (state.showAdvanced) "Sembunyikan pengaturan lanjutan \u25b2" else "Pengaturan lanjutan (alamat gateway, token manual, per-lane) \u25bc",
+                    color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { state.showAdvanced = !state.showAdvanced }.padding(vertical = 4.dp))
+                if (state.showAdvanced) {
                     Spacer(Modifier.height(6.dp))
-                    Text("Terhubung asli: gateway melaporkan Muse, jcode, opencode siap/kerja. Semua mode Tugas sekarang asli.", color = Green, fontSize = 11.sp, lineHeight = 14.sp)
+                    LaneField("Alamat gateway", state.gatewayAddr, "https://supermuse.kisora.tech/krum", false) { state.gatewayAddr = it; state.pairingSaved = false }
+                    LaneField("Token permanen (manual, lanjutan)", state.gatewayToken, if (state.gatewayHasToken) "\u2022\u2022\u2022\u2022\u2022\u2022 tersimpan terenkripsi \u2014 isi buat ganti" else "token panjang dari VPS \u2014 BUKAN kode 6 angka", true) { state.gatewayToken = it; state.pairingSaved = false }
+                    Text("Jalur normal pakai kode 6 angka di atas. Field ini cuma kalau kamu pegang token permanennya langsung. Token = akses penuh tim agent, jangan sebar.", color = Faint, fontSize = 10.sp, lineHeight = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = { state.savePairing() }, border = BorderStroke(1.dp, Green),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
+                        modifier = Modifier.fillMaxWidth()) { Text("Simpan + tes koneksi gateway", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
+        if (!state.showAdvanced) {
+            Text("Pairing per-lane (opsional / direct) ada di Pengaturan lanjutan di atas.", color = Faint, fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+        if (state.showAdvanced) {
         Text("Pairing per-lane (opsional / direct)", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
 
@@ -1616,6 +1747,7 @@ fun PairingScreen(state: AppState) {
             }
         }
 
+        } // akhir pengaturan lanjutan
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = { state.savePairing() },
@@ -1646,7 +1778,7 @@ fun PairingScreen(state: AppState) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Krum v1.2.0 · com.azerostudio.krum\n" +
+                    "Krum v1.3.0 · com.azerostudio.krum\n" +
                         "Tim: Muse ketua + jcode + opencode anggota, semua lane asli via krum-gateway (HTTPS + token).\n" +
                         "Token tersimpan terenkripsi di HP ini (Android Keystore), tidak ditampilkan ulang, dan hanya dikirim sebagai basic-auth ke alamat server yang kamu isi. Transport http polos tidak terenkripsi — pakai Tailscale/tunnel/https.",
                     color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
