@@ -26,6 +26,11 @@ import javax.net.ssl.SSLException
  * - GET  /team            -> memori bersama + presence + handoff (v1.6.0)
  * - GET  /thread          -> satu utas kronologis semua lane (v1.6.0)
  * - POST /handoff         -> Muse delegasikan subtugas, hasil diverifikasi
+ * - POST /task image (attachment foto, maks 6 MB, mode team/Muse)
+ * - GET  /proposals       -> usulan update tim (v1.8.0)
+ * - POST /proposals/request {currentVersion,models?} -> tim audit+usul
+ * - POST /proposals/:id/approve|reject -> keputusan owner; approve =
+ *   tugas nyata ke Muse ketua, hasil draft balik di usulan (done)
  * - POST /pair {code}     -> {token} tukar kode sekali pakai
  * Auth: Authorization: Bearer <token permanen> (didapat otomatis via POST /pair {code} kode 6 angka sekali pakai). Token tidak pernah
  * di-log / masuk pesan error. Semua method blocking (background thread).
@@ -61,6 +66,18 @@ data class GwTask(
 data class GwSession(
     val id: String, val lane: String, val title: String, val status: String,
     val updatedAt: Long, val preview: String = "", val model: String? = null,
+)
+/** Lampiran foto siap kirim: base64 tanpa prefix data:. */
+data class GwImage(val mime: String, val base64: String, val bytes: Int)
+data class GwProposalStep(val who: String, val text: String, val ts: Long)
+/** Usulan Update tim (v1.8.0): auditing|pending|working|done|rejected|failed. */
+data class GwProposal(
+    val id: String, val title: String, val reason: String, val plan: String,
+    val risk: String, val status: String, val source: String,
+    val auditTaskId: String?, val taskId: String?,
+    val result: String?, val error: String?,
+    val progress: List<GwProposalStep>,
+    val createdAt: Long, val updatedAt: Long,
 )
 data class GwLaneModels(val picker: Boolean, val default: String, val models: List<String>, val note: String = "")
 
@@ -118,7 +135,8 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
         try {
             conn.requestMethod = method
             conn.connectTimeout = 10_000
-            conn.readTimeout = 30_000
+            // Upload foto (body JSON bisa beberapa MB) butuh waktu lebih.
+            conn.readTimeout = if ((jsonBody?.toString()?.length ?: 0) > 100_000) 90_000 else 30_000
             conn.setRequestProperty("Accept", "application/json")
             if (token.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $token")
             if (jsonBody != null) {
@@ -217,8 +235,12 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
     fun createTask(
         mode: String, prompt: String,
         model: String? = null, models: Map<String, String>? = null,
+        image: GwImage? = null,
     ): GwTask {
         val body = JSONObject().put("mode", mode).put("prompt", prompt)
+        if (image != null) {
+            body.put("image", JSONObject().put("mime", image.mime).put("data", image.base64))
+        }
         if (!model.isNullOrBlank()) body.put("model", model)
         if (!models.isNullOrEmpty()) {
             val mo = JSONObject()
@@ -284,6 +306,64 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
         return GwHandoff(o.optString("id"), o.optString("from"), o.optString("to"),
             o.optString("prompt"), o.optString("status"), o.optString("childTaskId"),
             updatedAt = o.optLong("updatedAt"))
+    }
+
+    /** Usulan Update tim dari gateway (GET /proposals, v1.8.0). */
+    fun proposals(): List<GwProposal> {
+        val arr = request("GET", "/proposals").optJSONArray("proposals") ?: return emptyList()
+        return (0 until arr.length()).map { parseProposal(arr.getJSONObject(it)) }
+    }
+
+    /** Minta tim audit + usulkan update terstruktur (bukan rilis). */
+    fun requestProposal(currentVersion: String, models: Map<String, String>? = null): GwProposal {
+        val body = JSONObject().put("currentVersion", currentVersion)
+        if (!models.isNullOrEmpty()) {
+            val mo = JSONObject()
+            for ((k, v) in models) if (v.isNotBlank()) mo.put(k, v)
+            if (mo.length() > 0) body.put("models", mo)
+        }
+        val o = request("POST", "/proposals/request", body).optJSONObject("proposal")
+            ?: throw GatewayException("Gateway tidak mengembalikan usulan.")
+        return parseProposal(o)
+    }
+
+    /** Owner approve: gateway menjalankan tugas nyata ke Muse ketua. */
+    fun approveProposal(id: String, models: Map<String, String>? = null): GwProposal {
+        val body = JSONObject()
+        if (!models.isNullOrEmpty()) {
+            val mo = JSONObject()
+            for ((k, v) in models) if (v.isNotBlank()) mo.put(k, v)
+            if (mo.length() > 0) body.put("models", mo)
+        }
+        val o = request("POST", "/proposals/$id/approve", body).optJSONObject("proposal")
+            ?: throw GatewayException("Gateway tidak mengembalikan usulan.")
+        return parseProposal(o)
+    }
+
+    fun rejectProposal(id: String): GwProposal {
+        val o = request("POST", "/proposals/$id/reject", JSONObject()).optJSONObject("proposal")
+            ?: throw GatewayException("Gateway tidak mengembalikan usulan.")
+        return parseProposal(o)
+    }
+
+    private fun parseProposal(o: JSONObject): GwProposal {
+        fun optStr(k: String): String? = o.optString(k).takeIf { it.isNotBlank() && it != "null" }
+        val steps = mutableListOf<GwProposalStep>()
+        val arr = o.optJSONArray("progress")
+        if (arr != null) for (i in 0 until arr.length()) {
+            val st = arr.getJSONObject(i)
+            steps.add(GwProposalStep(st.optString("who"), st.optString("text"), st.optLong("ts")))
+        }
+        return GwProposal(
+            id = o.optString("id"), title = o.optString("title"),
+            reason = o.optString("reason"), plan = o.optString("plan"),
+            risk = o.optString("risk"), status = o.optString("status"),
+            source = o.optString("source", "team"),
+            auditTaskId = optStr("auditTaskId"), taskId = optStr("taskId"),
+            result = optStr("result"), error = optStr("error"),
+            progress = steps,
+            createdAt = o.optLong("createdAt"), updatedAt = o.optLong("updatedAt"),
+        )
     }
 
     fun sessions(): List<GwSession> {
