@@ -23,9 +23,14 @@ Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 
 ## Download
 
-APK v1.5.0 (model picker per agent + chat ala kontak): **[krum-v1.5.0.apk](https://github.com/azerodesign/krum/releases/download/v1.5.0/krum-v1.5.0.apk)**
+APK v1.5.0 (model picker per agent + updater dalam app): **[krum-v1.5.0.apk](https://github.com/azerodesign/krum/releases/download/v1.5.0/krum-v1.5.0.apk)**
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
+
+> **Naik ke v1.5.0 dari versi lama = manual, kemungkinan uninstall
+> dulu.** Rilis ≤ v1.4.0 tanda tangannya beda-beda tiap build dan
+> belum punya updater. Mulai v1.5.0 tanda tangan stabil (keystore
+> yang sama terus) dan update berikutnya bisa dari dalam app.
 
 ## Konsep tim
 
@@ -77,6 +82,17 @@ Dua mode perintah:
   jalan); sesi opencode direct membuka diff asli.
 - **Diff / Approve** — diff + approval izin asli dari opencode
   direct. Tugas via gateway hasilnya teks (belum diff terstruktur).
+- **Updater dalam app (v1.5.0)** — cek GitHub Releases
+  `azerodesign/krum` otomatis maks 1x/24 jam saat app dibuka +
+  tombol **Cek update** manual di Pairing / Pengaturan. Kalau ada
+  versi baru: banner + badge tab Pairing + notifikasi (kalau izin
+  notifikasi diberikan), catatan rilis ditampilkan, **Download &
+  install** mengunduh APK dengan progress, memverifikasi package
+  `com.azerostudio.krum` + versionCode lebih tinggi + pin tanda
+  tangan stabil, lalu membuka installer sistem (minta izin
+  "install aplikasi tidak dikenal" bila belum ada). Error jaringan /
+  asset tidak ada / versi sama ditampilkan jujur. Batas: updater
+  baru bekerja mulai v1.5.0; versi lama naik manual.
 - **Pairing / Pengaturan** — hubungkan pakai **kode pairing 6 angka
   sekali pakai** (ditukar otomatis jadi token permanen oleh gateway);
   token tersimpan **terenkripsi** di HP (Android Keystore), tidak
@@ -150,6 +166,17 @@ dikirim ke WhatsApp.
 Kotlin + Jetpack Compose Material 3, minSdk 26, JDK 17, Android SDK
 34. `gradle assembleDebug`. CI GitHub Actions membangun debug APK
 tiap push ke `main`.
+
+**Signing stabil mulai v1.5.0** (pola Kadan): keystore permanen
+alias `krum`, cert SHA-256
+`86da1351c62d7a82afe47f1d2b737685ec43a6ed0bed14ef011fbef95cc1bbec`
+(di-pin juga di `Updater.kt`). CI mengambilnya dari GitHub Secrets
+`KRUM_KEYSTORE_B64` + `KRUM_KEYSTORE_PASSWORD`; build lokal pakai
+env `KRUM_KEYSTORE_PATH` + `KRUM_KEYSTORE_PASSWORD` yang sama
+(keystore + `keystore.properties` lokal, gitignored — jangan
+commit, jangan ganti, kalau hilang update in-app putus dan harus
+uninstall manual). Tanpa env, build fallback debug biasa dan
+**tidak boleh** jadi asset rilis.
 
 ## Keamanan
 
