@@ -17,6 +17,12 @@ Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 > ada hasil palsu yang diklaim sebagai kerja agent asli, dan app ini
 > belum siap produksi.
 
+## Download
+
+APK debug v1.0.0 (MVP demo lokal): **[krum-v1.0.0.apk](https://github.com/azerodesign/krum/releases/download/v1.0.0/krum-v1.0.0.apk)**
+— semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
+MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
+
 ## Konsep tim
 
 | Anggota | Peran |
