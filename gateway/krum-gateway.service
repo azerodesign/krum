@@ -1,0 +1,14 @@
+[Unit]
+Description=Krum gateway (tim AI Muse+jcode+opencode buat app Krum)
+After=network.target muse2bot.service
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/krum-gateway
+EnvironmentFile=/home/ubuntu/krum-gateway/.env
+ExecStart=/usr/bin/node /home/ubuntu/krum-gateway/krum-gateway.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
