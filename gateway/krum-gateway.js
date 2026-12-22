@@ -18,6 +18,32 @@
 // memori bersama persisten disuntik ke tiap tugas, handoff antar-agent
 // tercatat + hasil diverifikasi ketua, presence siapa-kerja-apa.
 //
+// Attachment foto (v1.7.0): POST /task boleh membawa
+// image:{mime,data(base64)} maks 6 MB ter-decode, hanya mode
+// team/Muse. File divalidasi magic bytes (mime klien tidak
+// dipercaya), disimpan nama acak aman di BOT_DIR/media-inbox/,
+// lalu teks antrean Muse menyebut [GAMBAR: <path>] — pola yang
+// sama dengan foto WA, jadi bridge-pipe/bridge-ssh meneruskan
+// filenya ke media-inbox VM dan watcher Muse membacanya
+// (muse.read). Lane jcode/opencode menolak foto jujur (agent di
+// VPS lain tidak memegang file-nya; ketua bisa delegasikan
+// deskripsi/temuan dari gambar).
+//
+// Usulan Update tim (v1.8.0): alur mulus dari dalam app.
+// POST /proposals/request -> tugas audit ke Muse ketua; ketua wajib
+// balas format terstruktur (JUDUL/ALASAN/RENCANA/RISIKO per usulan,
+// pisah '---') yang di-parse gateway jadi usulan status pending.
+// POST /proposals {title,reason,plan,risk} = tim mengajukan langsung.
+// Owner tap Approve/Reject di app:
+// POST /proposals/:id/approve -> tugas gateway NYATA ke Muse ketua
+// (delegasi jcode/opencode), status working + progress langkah tugas,
+// hasil akhir (ringkasan diff/CI/versi draft) balik status done buat
+// owner nilai. POST /proposals/:id/reject -> rejected, tidak dikerjakan.
+// GUARDRAIL KERAS: gateway tidak pegang kredensial GitHub dan tidak
+// pernah merilis; prompt approve melarang rilis publik/tag/merge main
+// otomatis — hasil akhir selalu draft/usulan, rilis + install tetap
+// keputusan owner via updater in-app. Store proposals.json (600).
+//
 // Pairing (v1.3.0): owner TIDAK menempel token permanen di HP.
 // `node krum-gateway.js pair-code [menit]` membuat kode 6 angka sekali
 // pakai (hash sha256 di pair.json chmod 600, expiry default 10 menit,
@@ -36,6 +62,7 @@ const TOKEN = process.env.KRUM_TOKEN || ''
 const BOT_DIR = process.env.KRUM_BOT_DIR || path.join(os.homedir(), 'muse2bot')
 const STATE_FILE = process.env.KRUM_STATE || path.join(__dirname, 'tasks.json')
 const TEAM_FILE = process.env.KRUM_TEAM_STATE || path.join(__dirname, 'team.json')
+const PROPOSALS_FILE = process.env.KRUM_PROPOSALS_STATE || path.join(__dirname, 'proposals.json')
 if (process.argv[2] === 'pair-code') {
   const mins = Math.min(60, Math.max(1, Number(process.argv[3]) || 10))
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0')
@@ -57,7 +84,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.6.0'
+const VERSION = '1.8.0'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -82,6 +109,43 @@ const cleanModel = (v) => {
   return m && MODEL_RE.test(m) ? m : null
 }
 const TIMEOUT_MS = { Muse: 15 * 60_000, jcode: 300_000, opencode: 300_000 }
+
+// --- Attachment foto (v1.7.0) ---
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024
+// Tipe ditentukan magic bytes, bukan mime/nama dari klien.
+function sniffImage(buf) {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { mime: 'image/jpeg', ext: 'jpg' }
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { mime: 'image/png', ext: 'png' }
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return { mime: 'image/webp', ext: 'webp' }
+  if (buf.length >= 6 && ['GIF87a', 'GIF89a'].includes(buf.toString('ascii', 0, 6))) return { mime: 'image/gif', ext: 'gif' }
+  return null
+}
+// {image} dari body -> {buf,mime,ext} atau {error}. Nama file klien
+// diabaikan total (nama aman dibuat server saat menyimpan).
+function decodeImage(image) {
+  if (!image || typeof image !== 'object') return { error: 'image harus objek {mime,data base64}' }
+  let data = String(image.data || '').trim()
+  const m = data.match(/^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,(.*)$/i)
+  if (m) data = m[2]
+  data = data.replace(/\s+/g, '')
+  if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return { error: 'data foto bukan base64 valid' }
+  if (data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 4) return { error: 'foto terlalu besar (maks 6 MB)' }
+  const buf = Buffer.from(data, 'base64')
+  if (!buf.length || buf.length > MAX_IMAGE_BYTES) return { error: 'foto terlalu besar (maks 6 MB)' }
+  const kind = sniffImage(buf)
+  if (!kind) return { error: 'file bukan gambar JPEG/PNG/WebP/GIF yang valid' }
+  const claimed = String(image.mime || '').toLowerCase()
+  if (claimed && claimed !== kind.mime) return { error: 'mime foto tidak cocok dengan isi file (' + kind.mime + ')' }
+  return { buf, mime: kind.mime, ext: kind.ext }
+}
+function saveImage(img) {
+  const dir = path.join(BOT_DIR, 'media-inbox')
+  fs.mkdirSync(dir, { recursive: true })
+  const name = 'krum-' + Date.now().toString(36) + '-' + crypto.randomBytes(6).toString('hex') + '.' + img.ext
+  const file = path.join(dir, name)
+  fs.writeFileSync(file, img.buf, { mode: 0o600 })
+  return { name, mime: img.mime, bytes: img.buf.length, path: file }
+}
 
 let tasks = []
 try { tasks = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) } catch {}
@@ -360,12 +424,15 @@ function runAgent(task) {
   }, 1500)
 }
 
-function createTask(lane, prompt, mode, model, models, meta) {
+function createTask(lane, prompt, mode, model, models, meta, attachment) {
   const id = 'krum' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex')
   const task = {
     id, lane, mode, prompt, model: model || null, models: models || null, status: 'running',
     parentTaskId: meta?.parentTaskId || null, handoffId: meta?.handoffId || null,
     from: meta?.from || null,
+    // Meta lampiran buat app (tanpa path server); path hanya di
+    // wrappedPrompt antrean Muse buat bridge-media + muse.read.
+    attachment: attachment ? { name: attachment.name, mime: attachment.mime, bytes: attachment.bytes } : null,
     steps: [], result: null, error: null,
     createdAt: Date.now(), updatedAt: Date.now(),
   }
@@ -374,16 +441,97 @@ function createTask(lane, prompt, mode, model, models, meta) {
   // Budget memori: lane anggota dibatasi agent-bridge 4000 char total.
   const ctx = krumContext(lane, mode, models)
   const budget = lane === 'Muse' ? 1700 : Math.max(0, 3900 - ctx.length - prompt.length - 80)
+  const imageNote = attachment
+    ? '[GAMBAR: ' + attachment.path + '] User melampirkan gambar ini dari app Krum. ' +
+      'Lihat gambarnya (muse.read) lalu jawab pertanyaan/perintah berikut berdasarkan gambar: '
+    : ''
   task.wrappedPrompt = ctx + sharedMemoryText(budget) +
     (lane === 'Muse'
       ? '[Perintah owner dari app Krum — jawab lewat outbox item ini seperti biasa; ' +
         'jawaban dibaca app Krum, tidak dikirim ke WA.]\n\n'
-      : '[Perintah owner dari app Krum:]\n\n') + prompt
+      : '[Perintah owner dari app Krum:]\n\n') + imageNote + prompt
   tasks.push(task); save()
   try { lane === 'Muse' ? runClaude(task) : runAgent(task) }
   catch (e) { task.status = 'failed'; task.error = String(e.message || e); save() }
   return task
 }
+
+
+// --- Usulan Update tim (v1.8.0): proposals.json persisten (600, atomik) ---
+let proposals = []
+try { const pr = JSON.parse(fs.readFileSync(PROPOSALS_FILE, 'utf8')); if (Array.isArray(pr)) proposals = pr } catch {}
+function saveProposals() {
+  proposals = proposals.slice(-50)
+  const tmp = PROPOSALS_FILE + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(proposals), { mode: 0o600 })
+  fs.renameSync(tmp, PROPOSALS_FILE)
+}
+const newProposalId = () => 'up' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex')
+// Parse balasan ketua jadi usulan terstruktur. Format per usulan:
+// JUDUL: ... / ALASAN: ... / RENCANA: ... / RISIKO: ... pisah baris ---.
+// Gagal parse = satu usulan jujur dari teks utuh (tidak dibuang).
+function parseProposals(text) {
+  const blocks = String(text || '').split(/\n\s*-{3,}\s*\n/)
+  const out = []
+  for (const b of blocks) {
+    const get = (k) => {
+      const m = b.match(new RegExp('^\\s*(?:[-*]\\s*)?' + k + '\\s*:\\s*([\\s\\S]*?)(?=\\n\\s*(?:[-*]\\s*)?(?:JUDUL|ALASAN|RENCANA|RISIKO)\\s*:|$)', 'im'))
+      return m ? m[1].trim().slice(0, 1500) : ''
+    }
+    const title = get('JUDUL').split('\n')[0].slice(0, 140)
+    if (title) out.push({ title, reason: get('ALASAN'), plan: get('RENCANA'), risk: get('RISIKO') })
+    if (out.length >= 5) break
+  }
+  if (!out.length && String(text || '').trim()) {
+    const t = String(text).trim()
+    out.push({ title: snip(t.split('\n').find((l) => l.trim()) || 'Usulan update tim', 140), reason: t.slice(0, 3000), plan: '', risk: '' })
+  }
+  return out
+}
+// Sinkronkan status usulan dari tugas gateway-nya (audit / pengerjaan).
+function syncProposals() {
+  let dirty = false
+  for (const pr of proposals) {
+    if (pr.status === 'auditing' && pr.auditTaskId) {
+      const t = tasks.find((x) => x.id === pr.auditTaskId)
+      if (t && t.status === 'done') {
+        const parsed = parseProposals(t.result)
+        const first = parsed.shift()
+        Object.assign(pr, first, { status: 'pending', updatedAt: Date.now() })
+        for (const extra of parsed) proposals.push({
+          id: newProposalId(), ...extra, status: 'pending', source: 'team-audit',
+          auditTaskId: pr.auditTaskId, taskId: null, result: null, error: null,
+          createdAt: Date.now(), updatedAt: Date.now(), decidedAt: null,
+        })
+        dirty = true
+      } else if (t && t.status === 'failed') {
+        pr.status = 'failed'; pr.error = 'Audit usulan gagal: ' + (t.error || 'tugas gagal'); pr.updatedAt = Date.now(); dirty = true
+      }
+    }
+    if (pr.status === 'working' && pr.taskId) {
+      const t = tasks.find((x) => x.id === pr.taskId)
+      if (t && t.status === 'done') {
+        pr.status = 'done'; pr.result = String(t.result || '').slice(0, 12000); pr.updatedAt = Date.now(); dirty = true
+        noteDecision('Usulan update selesai disiapkan (draft, belum rilis): ' + pr.title, 'Muse', t.id); saveTeam()
+      } else if (t && t.status === 'failed') {
+        pr.status = 'failed'; pr.error = t.error || 'pengerjaan gagal'; pr.updatedAt = Date.now(); dirty = true
+      }
+    }
+  }
+  if (dirty) saveProposals()
+}
+const pubProposal = (pr) => {
+  const t = tasks.find((x) => x.id === (pr.status === 'auditing' ? pr.auditTaskId : pr.taskId))
+  return {
+    id: pr.id, title: pr.title, reason: pr.reason || '', plan: pr.plan || '', risk: pr.risk || '',
+    status: pr.status, source: pr.source || 'team', auditTaskId: pr.auditTaskId || null,
+    taskId: pr.taskId || null, result: pr.result || null, error: pr.error || null,
+    // Progress nyata dari tugas gateway (langkah terakhir ketua/anggota).
+    progress: t ? (t.steps || []).slice(-6).map((st) => ({ who: st.who, text: snip(st.text, 400), ts: st.ts })) : [],
+    createdAt: pr.createdAt, updatedAt: pr.updatedAt, decidedAt: pr.decidedAt || null,
+  }
+}
+saveProposals()
 
 // --- HTTP: token auth timing-safe + rate limit per IP ---
 const hits = new Map()
@@ -409,6 +557,7 @@ const pubTask = (t) => ({
   models: t.models || null, status: t.status,
   steps: t.steps, result: t.result, error: t.error,
   parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null,
+  attachment: t.attachment || null,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
 })
 // Satu thread tim (v1.6.0): semua lane + handoff dalam satu utas kronologis.
@@ -474,7 +623,7 @@ const server = http.createServer((req, res) => {
     return send(res, 200, { ok: true, version: VERSION, source: 'kurasi RawRouter gateway (diverifikasi dari opencode models + config jcode di VPS agent 2026-12-22); model custom boleh', lanes: MODELS })
   }
   if (route === '/status' && req.method === 'GET') {
-    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, lanes: laneStatus(), ts: Date.now() })
+    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, lanes: laneStatus(), ts: Date.now() })
   }
   if (route === '/team' && req.method === 'GET') return send(res, 200, pubTeam())
   if (route === '/thread' && req.method === 'GET') {
@@ -531,6 +680,93 @@ const server = http.createServer((req, res) => {
     })
     return
   }
+
+  if (route === '/proposals' && req.method === 'GET') {
+    syncProposals()
+    return send(res, 200, { ok: true, version: VERSION, proposals: [...proposals].reverse().slice(0, 30).map(pubProposal) })
+  }
+  const pm = route.match(/^\/proposals\/([A-Za-z0-9_-]+)\/(approve|reject)$/)
+  if ((route === '/proposals' || route === '/proposals/request' || pm) && req.method === 'POST') {
+    if (rateLimited(ip, 'task', 10)) return send(res, 429, { error: 'rate limit tugas (10/menit)' })
+    let body = ''
+    req.on('data', (d) => { body += d; if (body.length > 16384) req.destroy() })
+    req.on('end', () => {
+      let o = {}; try { o = body ? JSON.parse(body) : {} } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      syncProposals()
+      if (route === '/proposals/request') {
+        if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, tim tidak bisa dihubungi sekarang' })
+        const focus = snip(o.focus, 300)
+        const ver = snip(o.currentVersion, 20)
+        const pr = {
+          id: newProposalId(), title: 'Tim lagi audit + nyusun usulan…', reason: '', plan: '', risk: '',
+          status: 'auditing', source: 'owner-request', auditTaskId: null, taskId: null,
+          result: null, error: null, createdAt: Date.now(), updatedAt: Date.now(), decidedAt: null,
+        }
+        proposals.push(pr); saveProposals()
+        const prompt = 'USULAN UPDATE KRUM (audit + usulan, BUKAN rilis): owner minta tim ' +
+          'mengusulkan update Krum' + (ver ? ' (versi terpasang owner v' + ver + ')' : '') +
+          (focus ? '. Fokus owner: ' + focus : '') + '. Kamu Muse KETUA: audit repo azerodesign/krum ' +
+          '(cek latest/head dulu) + UI/UX/bug/peluang, delegasikan pengecekan ke jcode/opencode ' +
+          'bila cocok (agent-ask --krum), verifikasi temuan mereka. Balas HANYA usulan ' +
+          'terstruktur maks 3, tiap usulan format persis:\nJUDUL: <singkat>\nALASAN: <kenapa + bukti>\n' +
+          'RENCANA: <langkah + perkiraan versi draft berikutnya>\nRISIKO: <risiko + mitigasi>\n' +
+          'Pisahkan antar-usulan dengan baris ---. JANGAN mengubah kode, push, tag, merge, ' +
+          'atau rilis apa pun di tahap usulan ini — owner yang approve/reject di app Krum.'
+        const t = createTask('Muse', prompt, 'team', null,
+          (o.models && typeof o.models === 'object') ? Object.fromEntries(
+            ['jcode', 'opencode'].filter((l) => cleanModel(o.models[l])).map((l) => [l, cleanModel(o.models[l])])) : null,
+          null, null)
+        pr.auditTaskId = t.id; pr.updatedAt = Date.now(); saveProposals()
+        return send(res, 202, { ok: true, proposal: pubProposal(pr) })
+      }
+      if (route === '/proposals') {
+        // Tim mengajukan usulan langsung (judul/alasan/rencana/risiko).
+        const title = snip(o.title, 140)
+        if (!title) return send(res, 400, { error: 'title usulan wajib' })
+        const pr = {
+          id: newProposalId(), title, reason: String(o.reason || '').slice(0, 3000),
+          plan: String(o.plan || '').slice(0, 3000), risk: String(o.risk || '').slice(0, 3000),
+          status: 'pending', source: 'team', auditTaskId: null, taskId: null,
+          result: null, error: null, createdAt: Date.now(), updatedAt: Date.now(), decidedAt: null,
+        }
+        proposals.push(pr); saveProposals()
+        return send(res, 201, { ok: true, proposal: pubProposal(pr) })
+      }
+      const pr = proposals.find((x) => x.id === pm[1])
+      if (!pr) return send(res, 404, { error: 'usulan tidak ketemu' })
+      if (pm[2] === 'reject') {
+        if (pr.status !== 'pending') return send(res, 409, { error: 'usulan status ' + pr.status + ', hanya pending yang bisa di-reject' })
+        pr.status = 'rejected'; pr.decidedAt = Date.now(); pr.updatedAt = Date.now()
+        if (o.note) pr.error = 'Catatan owner: ' + snip(o.note, 300)
+        saveProposals()
+        return send(res, 200, { ok: true, proposal: pubProposal(pr) })
+      }
+      // approve: owner menyetujui di app -> tugas NYATA ke Muse ketua.
+      if (pr.status !== 'pending') return send(res, 409, { error: 'usulan status ' + pr.status + ', hanya pending yang bisa di-approve' })
+      if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, tim tidak bisa dihubungi sekarang' })
+      const prompt = 'OWNER APPROVE USULAN UPDATE KRUM di app Krum — kerjakan sekarang.\n' +
+        'JUDUL: ' + pr.title + '\nALASAN: ' + (pr.reason || '-') + '\nRENCANA: ' + (pr.plan || '-') +
+        '\nRISIKO: ' + (pr.risk || '-') + '\nKamu Muse KETUA: cek latest/head repo azerodesign/krum dulu ' +
+        '(watcher lain bisa bergerak), delegasikan implementasi/pengecekan ke jcode/opencode bila ' +
+        'cocok (agent-ask --krum), verifikasi hasil mereka, jaga identitas orange/obsidian + ' +
+        'attachment foto tetap jalan + signing stabil jangan diganti. Siapkan hasil sebagai ' +
+        'branch/PR dan/atau release DRAFT dengan CI hijau.\n' +
+        'GUARDRAIL KERAS: DILARANG rilis publik, tag publik, atau merge ke main otomatis. ' +
+        'Hasil akhir SELALU draft/usulan buat owner nilai di app; rilis + install keputusan ' +
+        'owner berikutnya lewat updater in-app.\n' +
+        'Laporan akhir wajib: ringkasan diff (file berubah), hasil CI, versi draft yang ' +
+        'disiapkan, link branch/PR/draft bila ada, risiko/sisa kerja. Gagal = bilang gagal + sebabnya.'
+      const t = createTask('Muse', prompt, 'team', null,
+        (o.models && typeof o.models === 'object') ? Object.fromEntries(
+          ['jcode', 'opencode'].filter((l) => cleanModel(o.models[l])).map((l) => [l, cleanModel(o.models[l])])) : null,
+        null, null)
+      pr.status = 'working'; pr.taskId = t.id; pr.decidedAt = Date.now(); pr.updatedAt = Date.now()
+      saveProposals()
+      noteDecision('Owner approve usulan update Krum: ' + pr.title, 'owner', t.id); saveTeam()
+      return send(res, 202, { ok: true, proposal: pubProposal(pr) })
+    })
+    return
+  }
   if (route === '/sessions' && req.method === 'GET') {
     return send(res, 200, {
       sessions: [...tasks].reverse().slice(0, 50).map((t) => ({
@@ -547,14 +783,30 @@ const server = http.createServer((req, res) => {
   }
   if (route === '/task' && req.method === 'POST') {
     if (rateLimited(ip, 'task', 10)) return send(res, 429, { error: 'rate limit tugas (10/menit)' })
-    let body = ''
-    req.on('data', (d) => { body += d; if (body.length > 16384) req.destroy() })
+    // Body teks kecil; dengan foto base64 maks ~8 MB + overhead JSON.
+    const chunks = []; let bodyBytes = 0; let tooBig = false
+    req.on('data', (d) => {
+      bodyBytes += d.length
+      if (bodyBytes > 9 * 1024 * 1024) { if (!tooBig) { tooBig = true; send(res, 413, { error: 'body terlalu besar (foto maks 6 MB)' }) } req.destroy(); return }
+      chunks.push(d)
+    })
     req.on('end', () => {
-      let o; try { o = JSON.parse(body) } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      if (tooBig) return send(res, 413, { error: 'body terlalu besar (foto maks 6 MB)' })
+      let o; try { o = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
       const mode = ['team', 'Muse', 'jcode', 'opencode'].includes(o.mode) ? o.mode : null
       // Cap 3000: konteks Krum (~900 char) + prompt harus muat batas 4000 agent-bridge.
-      const prompt = String(o.prompt || '').trim().slice(0, 3000)
-      if (!mode || !prompt) return send(res, 400, { error: 'mode (team|Muse|jcode|opencode) + prompt wajib' })
+      let prompt = String(o.prompt || '').trim().slice(0, 3000)
+      const hasImage = o.image != null
+      if (!mode || (!prompt && !hasImage)) return send(res, 400, { error: 'mode (team|Muse|jcode|opencode) + prompt (atau foto) wajib' })
+      if (hasImage && mode !== 'team' && mode !== 'Muse') {
+        return send(res, 400, { error: 'foto hanya bisa ke mode Tim penuh / Muse (ketua yang melihat gambar; jcode/opencode di VPS agent tidak memegang file-nya)' })
+      }
+      let image = null
+      if (hasImage) {
+        image = decodeImage(o.image)
+        if (image.error) return send(res, 400, { error: image.error })
+        if (!prompt) prompt = '(foto tanpa caption — lihat gambarnya dan jelaskan / tanggapi)'
+      }
       // Model per agent: mode jcode/opencode pakai `model`; mode team
       // pakai `models:{jcode,opencode}` buat delegasi ketua. Muse
       // tidak punya picker (model ikut akun) — model buat Muse ditolak
@@ -573,7 +825,11 @@ const server = http.createServer((req, res) => {
       }
       if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, agent tidak bisa dihubungi sekarang' })
       const lane = mode === 'team' ? 'Muse' : mode
-      const task = createTask(lane, prompt, mode, model, models)
+      let attachment = null
+      if (image) {
+        try { attachment = saveImage(image) } catch (e) { return send(res, 500, { error: 'gagal menyimpan foto di gateway: ' + e.message }) }
+      }
+      const task = createTask(lane, prompt, mode, model, models, null, attachment)
       send(res, 202, pubTask(task))
     })
     return
