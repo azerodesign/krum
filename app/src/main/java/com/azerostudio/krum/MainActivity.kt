@@ -1,12 +1,19 @@
 package com.azerostudio.krum
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
@@ -34,6 +41,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -42,6 +51,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -91,6 +101,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -100,7 +111,7 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Krum v1.4.0 — app Android buat ngendaliin tim AI barengan:
+ * Krum v1.5.0 — app Android buat ngendaliin tim AI barengan:
  * Muse ketua tim (mecah tugas + verifikasi), jcode & opencode anggota
  * yang ngerjain. User kasih perintah, tim yang jalan.
  *
@@ -111,6 +122,11 @@ import java.util.Locale
  * gateway: mode opencode direct (v1.1.0) tetap bisa, mode lain DEMO.
  * Token tersimpan terenkripsi (TokenStore), tidak ditampilkan ulang.
  *
+ * v1.5.0: model picker per agent (jcode/opencode dari GET /models
+ * gateway, tersimpan lokal, dikirim per tugas; Muse info saja —
+ * modelnya ikut akun), sesi ala kontak + unread, composer kaya
+ * (lampiran placeholder jujur, chip model), auto-retry DNS/jaringan
+ * backoff di KrumGatewayClient.
  * v1.4.0: layar Tugas jadi chat beneran + Sesi ala daftar kontak
  * (pola UI OpenMausBot, Apache-2.0 — pola diambil, kode ditulis
  * sendiri, identitas Krum/Kumi dipertahankan): bubble user/agent,
@@ -118,6 +134,16 @@ import java.util.Locale
  * floating tumbuh dengan antrean lokal, sesi gateway bisa dibuka
  * jadi chat (GET /task/{id}). Lampiran/stop-gateway tidak dipalsukan:
  * backend belum mendukungnya.
+ *
+ * v1.5.0: updater dalam app (Updater.kt) — cek GitHub Releases
+ * azerodesign/krum (auto maks 1x/24 jam + tombol manual), banner +
+ * badge tab Pairing, kartu update + catatan rilis di Pairing /
+ * Pengaturan, download APK dengan progress, verifikasi package +
+ * versionCode + pin tanda tangan, install via FileProvider +
+ * installer sistem, notifikasi update (izin dihormati). Tanda
+ * tangan stabil mulai versi ini (keystore via GitHub Secrets /
+ * env lokal); update in-app baru bekerja mulai v1.5.0, versi lama
+ * naik manual.
  */
 
 private val Bg = Color(0xFF090909)
@@ -231,6 +257,52 @@ class AppState(private val context: Context) {
     val gwLanes = mutableStateListOf<GwLane?>(null, null, null)
     val gwSessions = mutableStateListOf<GwSession>()
 
+    // --- model picker per agent (v1.5.0) ---
+    // Pilihan tersimpan lokal per lane; "" = default server. Daftar
+    // diambil dari gateway GET /models; fallback kurasi RawRouter yang
+    // sama persis dengan gateway kalau belum terhubung.
+    var jcodeModel by mutableStateOf(prefs.getString("model_jcode", "") ?: "")
+    var opencodeModel by mutableStateOf(prefs.getString("model_opencode", "") ?: "")
+    val gwModels = mutableStateListOf<GwLaneModels?>(null, null, null) // Muse, jcode, opencode
+    var modelsSource by mutableStateOf("kurasi lokal (belum ambil dari gateway)")
+    var pickerLane by mutableStateOf<String?>(null) // "jcode" | "opencode"
+    var attachNote by mutableStateOf("")
+
+    fun modelOf(lane: String): String = if (lane == "jcode") jcodeModel else opencodeModel
+    fun setModel(lane: String, model: String) {
+        if (lane == "jcode") jcodeModel = model else opencodeModel = model
+        prefs.edit().putString("model_$lane", model).apply()
+        pickerLane = null
+    }
+    fun laneModels(lane: String): GwLaneModels {
+        val idx = if (lane == "jcode") 1 else 2
+        gwModels[idx]?.let { if (it.models.isNotEmpty()) return it }
+        val ids = listOf(
+            "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+            "gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-sol",
+            "gpt-5.6-terra", "gpt-5.6-luna", "deepseek-v4.1-flash",
+            "deepseek-v4-pro", "glm-5.2", "glm-5.1", "kimi-k2.7", "kimi-k2.6",
+            "minimax-m3", "minimax-m2.7",
+        )
+        return if (lane == "jcode") GwLaneModels(true, "gpt-6.2-sol", ids)
+        else GwLaneModels(true, "rawrouter/gpt-6.2-sol", ids.map { "rawrouter/$it" })
+    }
+    fun modelLabel(lane: String): String =
+        modelOf(lane).ifBlank { "default (${laneModels(lane).default})" }
+
+    // --- unread sesi: sesi selesai/gagal yang belum dibuka = unread ---
+    private val seenSessions: MutableSet<String> =
+        (prefs.getStringSet("seen_sessions", emptySet()) ?: emptySet()).toMutableSet()
+    var seenTick by mutableStateOf(0)
+    fun isUnread(gs: GwSession): Boolean =
+        (gs.status == "done" || gs.status == "failed") && gs.id !in seenSessions
+    fun markSeen(id: String) {
+        if (seenSessions.add(id)) {
+            prefs.edit().putStringSet("seen_sessions", seenSessions.takeLast(200).toSet()).apply()
+            seenTick++
+        }
+    }
+
     // --- lane opencode asli (status dari respons server, bukan tebakan) ---
     // "belum" (belum pairing) | "cek" | "terhubung" | "gagal"
     var ocState by mutableStateOf(if (opencodeAddr.isBlank()) "belum" else "cek")
@@ -250,19 +322,107 @@ class AppState(private val context: Context) {
         prefs.edit().apply { if (d == null) remove("diff_decision") else putString("diff_decision", d) }.apply()
     }
 
+    // --- updater dalam app (v1.5.0, lihat Updater.kt) ---
+    val currentVersionName: String = KrumUpdater.currentVersionName(context)
+    val currentVersionCode: Long = KrumUpdater.currentVersionCode(context)
+    // "idle" | "cek" | "terbaru" | "ada" | "unduh" | "gagal"
+    var updState by mutableStateOf("idle")
+    var updRelease by mutableStateOf<KrumUpdater.Release?>(null)
+    var updError by mutableStateOf("")
+    var updProgressPct by mutableStateOf(-1)
+    var updProgressText by mutableStateOf("")
+    var updBannerDismissed by mutableStateOf(false)
+    var updLastCheckText by mutableStateOf(fmtUpdLastCheck())
+
+    private fun fmtUpdLastCheck(): String {
+        val ms = KrumUpdater.lastCheckMs(context)
+        if (ms == 0L) return "belum pernah dicek"
+        return "terakhir dicek " + SimpleDateFormat("d MMM HH:mm", Locale("id", "ID")).format(Date(ms))
+    }
+
+    /** Cek update. manual=false = auto-check saat app dibuka
+     *  (dibatasi 1x/24 jam di init + notifikasi kalau ada versi baru). */
+    fun checkUpdate(manual: Boolean) {
+        if (updState == "cek" || updState == "unduh") return
+        updState = "cek"; updError = ""
+        KrumUpdater.check(context) { release, error ->
+            main.post {
+                updLastCheckText = fmtUpdLastCheck()
+                when {
+                    error != null -> {
+                        // Auto-check gagal diam-diam saja (jangan ganggu
+                        // buka app); cek manual errornya ditampilkan jujur.
+                        if (manual) { updState = "gagal"; updError = error }
+                        else updState = if (updRelease != null) "ada" else "idle"
+                    }
+                    release == null -> {
+                        updState = "gagal"; updError = "Respons update kosong."
+                    }
+                    KrumUpdater.isNewer(release.tag, currentVersionName) -> {
+                        updRelease = release
+                        updState = "ada"
+                        updBannerDismissed = false
+                        if (!manual) KrumUpdater.notifyUpdateAvailable(context, release)
+                    }
+                    else -> {
+                        updRelease = release
+                        updState = "terbaru"
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val release = updRelease ?: return
+        if (updState == "unduh") return
+        updState = "unduh"; updError = ""; updProgressPct = 0; updProgressText = ""
+        KrumUpdater.download(context, release,
+            onProgress = { p ->
+                main.post {
+                    updProgressPct = p.pct
+                    updProgressText = if (p.totalBytes > 0)
+                        "${p.doneBytes / 1024 / 1024} / ${p.totalBytes / 1024 / 1024} MB"
+                    else "${p.doneBytes / 1024 / 1024} MB"
+                }
+            },
+            onDone = { file, error ->
+                main.post {
+                    when {
+                        error != null -> { updState = "gagal"; updError = error }
+                        file == null -> { updState = "gagal"; updError = "Download selesai tapi file tidak ada." }
+                        else -> {
+                            val installError = KrumUpdater.install(context, file)
+                            if (installError != null) {
+                                updState = "gagal"; updError = installError
+                            } else {
+                                // Installer sistem terbuka; status balik
+                                // ke "ada" biar bisa diulang kalau batal.
+                                updState = "ada"
+                                updProgressText = "Installer sistem dibuka — konfirmasi di sana."
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
     init {
         loadTasks()
         seedSessions()
+        // Auto-check update ringan: maks 1x/24 jam saat app dibuka.
+        if (KrumUpdater.shouldAutoCheck(context)) checkUpdate(manual = false)
         if (gatewayHasToken) checkGateway()
         if (opencodeAddr.isNotBlank()) checkOpencode()
-        // Status lane realtime: cek ulang diam-diam tiap 30 detik.
+        // Status lane + sesi realtime: cek ulang diam-diam tiap 15 detik.
         val tick = object : Runnable {
             override fun run() {
                 if (gatewayHasToken) checkGateway(silent = true)
-                main.postDelayed(this, 30_000)
+                main.postDelayed(this, 15_000)
             }
         }
-        main.postDelayed(tick, 30_000)
+        main.postDelayed(tick, 15_000)
     }
 
     private fun gwClient(): KrumGatewayClient =
@@ -276,6 +436,7 @@ class AppState(private val context: Context) {
             try {
                 val lanes = gwClient().status()
                 val sess = try { gwClient().sessions() } catch (_: Exception) { emptyList() }
+                val models = try { gwClient().models() } catch (_: Exception) { emptyMap() }
                 main.post {
                     gwState = "terhubung"; gwError = ""; gwLastCheck = now()
                     listOf("Muse", "jcode", "opencode").forEachIndexed { i, id ->
@@ -285,6 +446,12 @@ class AppState(private val context: Context) {
                         }
                     }
                     gwSessions.clear(); gwSessions.addAll(sess)
+                    if (models.isNotEmpty()) {
+                        listOf("Muse", "jcode", "opencode").forEachIndexed { i, id ->
+                            models[id]?.let { gwModels[i] = it }
+                        }
+                        modelsSource = "daftar dari gateway (GET /models)"
+                    }
                 }
             } catch (e: Exception) {
                 main.post { gwState = "gagal"; gwError = e.message ?: "gagal terhubung gateway"; gwLastCheck = now() }
@@ -551,6 +718,7 @@ class AppState(private val context: Context) {
 
     /** Buka sesi gateway jadi chat: ambil detail asli GET /task/{id}. */
     fun openGwSession(id: String) {
+        markSeen(id)
         val existing = tasks.firstOrNull { it.sessionId == id }
         if (existing != null && existing.status.startsWith("jalan")) { screen = Screen.TASK; return }
         bg {
@@ -664,7 +832,17 @@ class AppState(private val context: Context) {
         bg {
             try {
                 val client = gwClient()
-                var gw = client.createTask(modeKey, prompt)
+                val gw = when (mode) {
+                    Mode.JCODE -> client.createTask(modeKey, prompt, model = jcodeModel.ifBlank { null })
+                    Mode.OPENCODE -> client.createTask(modeKey, prompt, model = opencodeModel.ifBlank { null })
+                    Mode.TEAM -> client.createTask(
+                        modeKey, prompt,
+                        models = mapOf(
+                            "jcode" to jcodeModel, "opencode" to opencodeModel,
+                        ).filterValues { it.isNotBlank() },
+                    )
+                    Mode.CLAUDE -> client.createTask(modeKey, prompt)
+                }
                 task.sessionId = gw.id
                 main.post { gwState = "terhubung" }
                 pollGateway(task, gw.id, memberIdx)
@@ -854,8 +1032,22 @@ class AppState(private val context: Context) {
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** Extra dari notifikasi update: buka langsung tab Pairing. */
+        const val EXTRA_OPEN_UPDATE = "open_update"
+    }
+
+    private var openUpdateTab by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE, false)) openUpdateTab = true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE, false) == true) openUpdateTab = true
         enableEdgeToEdge()
         setContent {
             MaterialTheme(
@@ -871,17 +1063,39 @@ class MainActivity : ComponentActivity() {
             ) {
                 val context = LocalContext.current
                 val state = remember { AppState(context.applicationContext) }
-                KrumApp(state)
+                KrumApp(state, openUpdateTab)
             }
         }
     }
 }
 
 @Composable
-fun KrumApp(state: AppState) {
+fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
     var showSplash by remember { mutableStateOf(true) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         Handler(Looper.getMainLooper()).postDelayed({ showSplash = false }, 1300)
+    }
+    // Tap notifikasi update -> langsung tab Pairing (kartu update).
+    androidx.compose.runtime.LaunchedEffect(openUpdateTab) {
+        if (openUpdateTab) state.screen = Screen.PAIRING
+    }
+    // Minta izin notifikasi SEKALI (buat notif update tersedia).
+    // Ditolak = dihormati, tidak diminta lagi; cek manual tetap ada.
+    val notifContext = LocalContext.current
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val prefs = notifContext.getSharedPreferences("krum", Context.MODE_PRIVATE)
+            val granted = ContextCompat.checkSelfPermission(
+                notifContext, Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted && !prefs.getBoolean("notif_asked", false)) {
+                prefs.edit().putBoolean("notif_asked", true).apply()
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
     if (showSplash) {
         Box(Modifier.fillMaxSize().background(Bg), contentAlignment = Alignment.Center) {
@@ -895,11 +1109,12 @@ fun KrumApp(state: AppState) {
                 Text("Krum", color = Fg, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                 Text("Kumi memimpin, kru mengerjakan.", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
-                Chip("v1.4.0 · Muse + jcode + opencode via gateway", Amber)
+                Chip("v1.5.0 · Muse + jcode + opencode via gateway", Amber)
             }
         }
         return
     }
+    state.pickerLane?.let { lane -> ModelPickerDialog(state, lane) }
     Scaffold(
         containerColor = Bg,
         bottomBar = {
@@ -909,10 +1124,20 @@ fun KrumApp(state: AppState) {
                         selected = state.screen == s,
                         onClick = { state.screen = s },
                         icon = {
-                            Icon(
-                                painterResource(s.icon), contentDescription = s.label,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            // Badge titik di tab Pairing kalau update tersedia.
+                            if (s == Screen.PAIRING && state.updState == "ada") {
+                                BadgedBox(badge = { Badge(containerColor = Amber) }) {
+                                    Icon(
+                                        painterResource(s.icon), contentDescription = s.label,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    painterResource(s.icon), contentDescription = s.label,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         },
                         label = { Text(s.label, fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(
@@ -925,13 +1150,40 @@ fun KrumApp(state: AppState) {
             }
         },
     ) { pad ->
-        Box(Modifier.fillMaxSize().padding(pad)) {
-            when (state.screen) {
-                Screen.TEAM -> TeamScreen(state)
-                Screen.TASK -> TaskScreen(state)
-                Screen.SESSIONS -> SessionsScreen(state)
-                Screen.DIFF -> DiffScreen(state)
-                Screen.PAIRING -> PairingScreen(state)
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            // Banner update tersedia (semua tab kecuali Pairing,
+            // di sana kartu update lengkapnya).
+            if (state.updState == "ada" && !state.updBannerDismissed &&
+                state.screen != Screen.PAIRING
+            ) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Amber.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.dp, Amber.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        .clickable { state.screen = Screen.PAIRING },
+                ) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_bolt), null, tint = Amber, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Update Krum ${state.updRelease?.tag ?: ""} tersedia", color = Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Tap buat lihat catatan rilis + install dari dalam app.", color = Muted, fontSize = 11.sp)
+                        }
+                        Icon(
+                            painterResource(R.drawable.ic_close), "Tutup banner update", tint = Muted,
+                            modifier = Modifier.size(18.dp).clickable { state.updBannerDismissed = true },
+                        )
+                    }
+                }
+            }
+            Box(Modifier.fillMaxSize()) {
+                when (state.screen) {
+                    Screen.TEAM -> TeamScreen(state)
+                    Screen.TASK -> TaskScreen(state)
+                    Screen.SESSIONS -> SessionsScreen(state)
+                    Screen.DIFF -> DiffScreen(state)
+                    Screen.PAIRING -> PairingScreen(state)
+                }
             }
         }
     }
@@ -979,6 +1231,161 @@ fun DemoBanner(text: String) {
     }
 }
 
+// ---------------------------------------------------------- model picker
+
+@Composable
+fun ModelChip(state: AppState, lane: String) {
+    val member = MEMBERS.first { it.id == lane }
+    Surface(
+        color = member.color.copy(alpha = 0.12f), shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, member.color.copy(alpha = 0.45f)),
+        modifier = Modifier.clickable { state.pickerLane = lane },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(member.icon), null, tint = member.color, modifier = Modifier.size(13.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                "$lane · ${state.modelLabel(lane)}",
+                color = member.color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(3.dp))
+            Icon(painterResource(R.drawable.ic_chevron_down), "Ganti model $lane", tint = member.color, modifier = Modifier.size(13.dp))
+        }
+    }
+}
+
+@Composable
+fun ModelPickerDialog(state: AppState, lane: String) {
+    val member = MEMBERS.first { it.id == lane }
+    val info = state.laneModels(lane)
+    val current = state.modelOf(lane)
+    var query by remember(lane) { mutableStateOf("") }
+    var custom by remember(lane) { mutableStateOf(if (current.isNotBlank() && current !in info.models) current else "") }
+    val filtered = info.models.filter { query.isBlank() || it.contains(query, ignoreCase = true) }
+    Dialog(onDismissRequest = { state.pickerLane = null }) {
+        Surface(color = Surface1, shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Border)) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(member.color.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(painterResource(member.icon), null, tint = member.color, modifier = Modifier.size(20.dp)) }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Model $lane", color = Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Provider RawRouter · ${state.modelsSource}. Pilihan tersimpan di HP dan dikirim tiap tugas.",
+                            color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
+                        )
+                    }
+                    Icon(
+                        painterResource(R.drawable.ic_close), "Tutup", tint = Muted,
+                        modifier = Modifier.size(20.dp).clickable { state.pickerLane = null }.padding(2.dp),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    placeholder = { Text("Cari model…", color = Faint, fontSize = 13.sp) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+                        focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
+                        focusedTextColor = Fg, unfocusedTextColor = Fg,
+                    ),
+                    textStyle = TextStyle(fontSize = 13.sp),
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    item {
+                        val sel = current.isBlank()
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(if (sel) Purple.copy(alpha = 0.22f) else Surface2)
+                                .clickable { state.setModel(lane, "") }
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Default server", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(info.default, color = Faint, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            if (sel) Icon(painterResource(R.drawable.ic_check), null, tint = Green, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    items(filtered, key = { it }) { m ->
+                        val sel = current == m
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(if (sel) Purple.copy(alpha = 0.22f) else Color.Transparent)
+                                .clickable { state.setModel(lane, m) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                m, color = if (sel) Fg else Muted, fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            if (m == info.default) Chip("DEFAULT", Green)
+                            if (sel) {
+                                Spacer(Modifier.width(6.dp))
+                                Icon(painterResource(R.drawable.ic_check), null, tint = Green, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    if (filtered.isEmpty()) {
+                        item {
+                            Text(
+                                "Nggak ada model cocok — pakai kolom custom di bawah.",
+                                color = Faint, fontSize = 12.sp, modifier = Modifier.padding(8.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Model custom (nama persis provider)", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = custom, onValueChange = { custom = it.trim() },
+                        placeholder = {
+                            Text(
+                                if (lane == "jcode") "mis. gpt-6-luna" else "mis. rawrouter/gpt-6-luna",
+                                color = Faint, fontSize = 12.sp,
+                            )
+                        },
+                        singleLine = true, modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+                            focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
+                            focusedTextColor = Fg, unfocusedTextColor = Fg,
+                        ),
+                        textStyle = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { if (custom.isNotBlank()) state.setModel(lane, custom) },
+                        enabled = custom.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                        shape = RoundedCornerShape(50),
+                    ) { Text("Pakai", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
+                Text(
+                    "Model yang salah nama bakal ditolak agent saat tugas jalan — errornya tampil apa adanya di chat.",
+                    color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------- Tim
 
 @Composable
@@ -1002,7 +1409,7 @@ fun TeamScreen(state: AppState) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Krum", color = Fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
-                        Chip("v1.4.0", Amber)
+                        Chip("v1.5.0", Amber)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -1057,6 +1464,15 @@ fun TeamScreen(state: AppState) {
                             Text(m.role, color = m.color, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                         Text(m.desc, color = Muted, fontSize = 11.sp, lineHeight = 14.sp)
+                        if (m.id == "Muse") {
+                            Text(
+                                "Model: mengikuti akun Muse (tidak ada picker)",
+                                color = Faint, fontSize = 10.sp,
+                            )
+                        } else {
+                            Spacer(Modifier.height(4.dp))
+                            ModelChip(state, m.id)
+                        }
                         Text(
                             when {
                                 state.gwState == "terhubung" ->
@@ -1276,7 +1692,12 @@ fun TaskScreen(state: AppState) {
                     if (state.running) { PulseDot(Amber, 7); Spacer(Modifier.width(5.dp)) }
                     Text(
                         when {
-                            state.running -> "${member.name} lagi kerja…"
+                                                        state.running -> {
+                                val last = state.tasks.firstOrNull { it.status.startsWith("jalan") }
+                                    ?.steps?.lastOrNull()?.text?.replace("\n", " ")?.take(70)
+                                if (last.isNullOrBlank()) "${member.name} lagi kerja…"
+                                else "${member.name} kerja · $last"
+                            }
                             state.gwState == "terhubung" -> "gateway terhubung · semua lane siap"
                             state.gwState == "cek" -> "ngecek gateway…"
                             state.gwState == "gagal" -> "gateway gagal: ${state.gwError.take(60)}"
@@ -1339,6 +1760,24 @@ fun TaskScreen(state: AppState) {
             state.mode.desc, color = Faint, fontSize = 11.sp, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         )
+        // Model per agent sesuai mode: tim = dua chip anggota, langsung =
+        // satu chip, Muse = info saja (model ikut akun, bukan picker palsu).
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (state.mode) {
+                Mode.TEAM -> { ModelChip(state, "jcode"); ModelChip(state, "opencode") }
+                Mode.JCODE -> ModelChip(state, "jcode")
+                Mode.OPENCODE -> ModelChip(state, "opencode")
+                Mode.CLAUDE -> Text(
+                    "Model Muse mengikuti akun Muse — tidak bisa diganti dari Krum.",
+                    color = Faint, fontSize = 11.sp,
+                )
+            }
+        }
 
         Box(Modifier.weight(1f)) {
             if (rows.isEmpty()) {
@@ -1506,6 +1945,17 @@ fun TaskScreen(state: AppState) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(Surface3)
+                                .clickable {
+                                    state.attachNote =
+                                        "Lampiran belum didukung gateway Krum (backend belum ada upload file) — kirim teksnya, atau sebut path file di VPS agent."
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("+", color = Muted, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
                             Modifier.size(7.dp).clip(CircleShape).background(
                                 when {
                                     state.running -> Amber
@@ -1558,6 +2008,14 @@ fun TaskScreen(state: AppState) {
                         }
                     }
                 }
+            }
+            if (state.attachNote.isNotBlank()) {
+                Text(
+                    state.attachNote,
+                    color = Amber, fontSize = 10.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                        .clickable { state.attachNote = "" },
+                )
             }
             if (state.running && state.gatewayHasToken) {
                 Text(
@@ -1712,6 +2170,7 @@ private fun TaskFooter(t: TaskItem, copied: Boolean, onCopy: () -> Unit, onRetry
 data class SessionRow(
     val id: String, val lane: String, val title: String, val preview: String,
     val status: String, val updatedAt: Long, val kind: String, // gateway|opencode|demo
+    val model: String? = null, val unread: Boolean = false,
 )
 
 private fun relativeTime(ts: Long): String {
@@ -1730,17 +2189,21 @@ fun SessionsScreen(state: AppState) {
     var filter by remember { mutableStateOf("Semua") }
 
     val all = mutableListOf<SessionRow>()
+    val seenTick = state.seenTick // baca biar recompose saat unread berubah
     for (gs in state.gwSessions) {
         all.add(
             SessionRow(
                 gs.id, gs.lane, gs.title,
-                when (gs.status) {
-                    "done" -> "selesai · tap buat buka chat-nya"
-                    "failed" -> "gagal · tap buat lihat detail"
-                    "queued" -> "antre di gateway…"
-                    else -> "lagi kerja di gateway…"
+                gs.preview.ifBlank {
+                    when (gs.status) {
+                        "done" -> "selesai · tap buat buka chat-nya"
+                        "failed" -> "gagal · tap buat lihat detail"
+                        "queued" -> "antre di gateway…"
+                        else -> "lagi kerja di gateway…"
+                    }
                 },
                 gs.status, gs.updatedAt, "gateway",
+                model = gs.model, unread = state.isUnread(gs),
             )
         )
     }
@@ -1755,6 +2218,7 @@ fun SessionsScreen(state: AppState) {
         .filter { query.isBlank() || it.title.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true) }
         .sortedByDescending { it.updatedAt }
     val working = all.count { it.status == "running" || it.status == "queued" }
+    val unreadCount = all.count { it.unread }
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
@@ -1767,7 +2231,8 @@ fun SessionsScreen(state: AppState) {
                     Text(
                         when {
                             state.gwState == "terhubung" -> "${state.gwSessions.size} sesi gateway asli" +
-                                if (working > 0) " · $working lagi kerja" else " · semua beres"
+                                (if (working > 0) " · $working lagi kerja" else " · semua beres") +
+                                (if (unreadCount > 0) " · $unreadCount belum dibuka" else "")
                             state.gwState == "cek" -> "ngecek gateway…"
                             state.gwState == "gagal" -> "gateway gagal: ${state.gwError.take(70)}"
                             else -> "belum pairing — yang tampil contoh demo"
@@ -1900,8 +2365,17 @@ fun SessionsScreen(state: AppState) {
                     ) {
                         Icon(painterResource(member?.icon ?: R.drawable.ic_sessions), null, tint = color, modifier = Modifier.size(23.dp))
                     }
-                    if (isWorking) {
-                        Box(Modifier.align(Alignment.BottomEnd)) { PulseDot(Amber, 11) }
+                    Box(Modifier.align(Alignment.BottomEnd)) {
+                        if (isWorking) PulseDot(Amber, 11)
+                        else Box(
+                            Modifier.size(11.dp).clip(CircleShape).background(
+                                when (s.status) {
+                                    "done", "asli" -> Green
+                                    "failed" -> Red
+                                    else -> Faint
+                                }
+                            )
+                        )
                     }
                 }
                 Spacer(Modifier.width(12.dp))
@@ -1921,13 +2395,38 @@ fun SessionsScreen(state: AppState) {
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        s.preview, color = if (isWorking) Amber else Muted, fontSize = 11.sp,
+                        s.preview,
+                        color = if (isWorking) Amber else if (s.unread) Fg else Muted,
+                        fontSize = 11.sp,
+                        fontWeight = if (s.unread) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    if (s.model != null) {
+                        Text(
+                            "model ${s.model}", color = Faint, fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(relativeTime(s.updatedAt), color = Faint, fontSize = 10.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            relativeTime(s.updatedAt),
+                            color = if (s.unread) Green else Faint, fontSize = 10.sp,
+                            fontWeight = if (s.unread) FontWeight.Bold else FontWeight.Normal,
+                        )
+                        if (s.unread) {
+                            Spacer(Modifier.width(5.dp))
+                            Box(
+                                Modifier.size(18.dp).clip(CircleShape).background(Green),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("1", color = Color(0xFF052E12), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(4.dp))
                     Chip(
                         when (s.status) {
@@ -2203,7 +2702,7 @@ fun PairingScreen(state: AppState) {
                 }
                 if (state.gwLastCheck.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
-                    Text("Terakhir dicek ${state.gwLastCheck} \u00b7 status lane diperbarui otomatis tiap 30 detik", color = Faint, fontSize = 10.sp)
+                    Text("Terakhir dicek ${state.gwLastCheck} \u00b7 status lane diperbarui otomatis tiap 15 detik", color = Faint, fontSize = 10.sp)
                 }
                 if (state.gwState == "terhubung") {
                     Spacer(Modifier.height(10.dp))
@@ -2399,6 +2898,8 @@ fun PairingScreen(state: AppState) {
             }
         }
         Spacer(Modifier.height(8.dp))
+        UpdateCard(state)
+        Spacer(Modifier.height(8.dp))
         Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
             border = BorderStroke(1.dp, Border),
@@ -2412,7 +2913,7 @@ fun PairingScreen(state: AppState) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Krum v1.4.0 · com.azerostudio.krum\n" +
+                    "Krum v${state.currentVersionName} (code ${state.currentVersionCode}) · com.azerostudio.krum\n" +
                         "Tim: Muse ketua + jcode + opencode anggota, semua lane asli via krum-gateway (HTTPS + token).\n" +
                         "Token tersimpan terenkripsi di HP ini (Android Keystore), tidak ditampilkan ulang, dan hanya dikirim sebagai basic-auth ke alamat server yang kamu isi. Transport http polos tidak terenkripsi — pakai Tailscale/tunnel/https.",
                     color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
@@ -2420,5 +2921,146 @@ fun PairingScreen(state: AppState) {
             }
         }
         Spacer(Modifier.height(20.dp))
+    }
+}
+
+// ------------------------------------------------- updater (v1.5.0)
+
+@Composable
+fun UpdateCard(state: AppState) {
+    val release = state.updRelease
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Surface1),
+        border = BorderStroke(
+            1.dp,
+            when (state.updState) {
+                "ada" -> Amber.copy(alpha = 0.6f)
+                "gagal" -> Red.copy(alpha = 0.5f)
+                "terbaru" -> Green.copy(alpha = 0.5f)
+                else -> Border
+            },
+        ),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_refresh), null, tint = Amber, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Pembaruan aplikasi", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Terpasang: v${state.currentVersionName} (code ${state.currentVersionCode}) · ${state.updLastCheckText}",
+                        color = Faint, fontSize = 10.sp,
+                    )
+                }
+                Chip(
+                    when (state.updState) {
+                        "cek" -> "NGECEK…"
+                        "ada" -> "UPDATE ${release?.tag ?: ""}"
+                        "unduh" -> "DOWNLOAD ${state.updProgressPct}%"
+                        "terbaru" -> "TERBARU"
+                        "gagal" -> "GAGAL"
+                        else -> "BELUM DICEK"
+                    },
+                    when (state.updState) {
+                        "ada", "unduh" -> Amber
+                        "terbaru" -> Green
+                        "gagal" -> Red
+                        else -> PurpleLight
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            when (state.updState) {
+                "idle" -> Text(
+                    "Krum ngecek rilis terbaru di GitHub otomatis maks 1x/24 jam pas app dibuka. " +
+                        "Bisa juga cek manual kapan aja pakai tombol di bawah.",
+                    color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+                )
+                "cek" -> Text("Ngecek GitHub Releases azerodesign/krum…", color = Muted, fontSize = 11.sp)
+                "terbaru" -> Text(
+                    "Sudah versi terbaru (${release?.tag ?: "v${state.currentVersionName}"}). Nggak ada yang perlu diinstall.",
+                    color = Green, fontSize = 11.sp, lineHeight = 15.sp,
+                )
+                "ada", "unduh" -> {
+                    if (release != null) {
+                        Text(
+                            "${release.name} · ${release.apkName}" +
+                                if (release.sizeBytes > 0) " · ${release.sizeBytes / 1024 / 1024} MB" else "",
+                            color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        )
+                        if (release.notes.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text("Catatan rilis:", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Box(
+                                Modifier.fillMaxWidth().heightIn(max = 180.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .background(Surface2, RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                            ) {
+                                Text(release.notes, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                            }
+                        }
+                    }
+                }
+                "gagal" -> Text(state.updError, color = Red, fontSize = 11.sp, lineHeight = 15.sp)
+            }
+            if (state.updState == "unduh") {
+                Spacer(Modifier.height(10.dp))
+                if (state.updProgressPct in 0..100) {
+                    LinearProgressIndicator(
+                        progress = { state.updProgressPct / 100f },
+                        color = Amber, trackColor = Surface3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = Amber, trackColor = Surface3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Download ${state.updProgressPct}% · ${state.updProgressText} — " +
+                        "setelah selesai, APK diverifikasi (package + versi + tanda tangan) lalu installer sistem dibuka.",
+                    color = Muted, fontSize = 11.sp, lineHeight = 14.sp,
+                )
+            } else if (state.updProgressText.isNotBlank() && state.updState == "ada") {
+                Spacer(Modifier.height(6.dp))
+                Text(state.updProgressText, color = Green, fontSize = 11.sp, lineHeight = 14.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { state.checkUpdate(manual = true) },
+                    enabled = state.updState != "cek" && state.updState != "unduh",
+                    border = BorderStroke(1.dp, Accent),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                    modifier = Modifier.weight(1f),
+                ) { Text("Cek update", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                if (state.updState == "ada" || state.updState == "unduh" ||
+                    (state.updState == "gagal" && release != null &&
+                        KrumUpdater.isNewer(release.tag, state.currentVersionName))
+                ) {
+                    Button(
+                        onClick = { state.downloadAndInstallUpdate() },
+                        enabled = state.updState != "unduh",
+                        colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            if (state.updState == "unduh") "Mengunduh…" else "Download & install",
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Update in-app bekerja mulai v1.5.0 (versi yang memuat updater ini). " +
+                    "APK update diverifikasi package, versionCode lebih tinggi, dan tanda tangan stabil Krum sebelum installer dibuka.",
+                color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
+            )
+        }
     }
 }
