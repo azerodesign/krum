@@ -298,7 +298,7 @@ class AppState(private val context: Context) {
         (gs.status == "done" || gs.status == "failed") && gs.id !in seenSessions
     fun markSeen(id: String) {
         if (seenSessions.add(id)) {
-            prefs.edit().putStringSet("seen_sessions", seenSessions.takeLast(200).toSet()).apply()
+            prefs.edit().putStringSet("seen_sessions", seenSessions.toList().takeLast(200).toSet()).apply()
             seenTick++
         }
     }
