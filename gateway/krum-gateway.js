@@ -50,6 +50,30 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
+const VERSION = '1.5.0'
+// Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
+// 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
+// rawrouter di bawah) + config jcode (provider rawrouter, default
+// gpt-6.2-sol, config hanya mendaftarkan default-nya). Model custom
+// tetap boleh dikirim app selama lolos regex yang sama dengan
+// agent-bridge VM. Muse TIDAK punya picker: modelnya mengikuti akun.
+const RAWROUTER_IDS = [
+  'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra',
+  'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol',
+  'gpt-5.6-terra', 'gpt-5.6-luna', 'deepseek-v4.1-flash',
+  'deepseek-v4-pro', 'glm-5.2', 'glm-5.1', 'kimi-k2.7', 'kimi-k2.6',
+  'minimax-m3', 'minimax-m2.7',
+]
+const MODELS = {
+  Muse: { picker: false, note: 'Model Muse mengikuti akun Muse pemilik, tidak bisa diganti dari Krum.' },
+  jcode: { picker: true, provider: 'rawrouter', default: 'gpt-6.2-sol', models: RAWROUTER_IDS },
+  opencode: { picker: true, provider: 'rawrouter', default: 'rawrouter/gpt-6.2-sol', models: RAWROUTER_IDS.map((m) => 'rawrouter/' + m) },
+}
+const MODEL_RE = /^[A-Za-z0-9._\/:@#+-]{1,80}$/
+const cleanModel = (v) => {
+  const m = String(v || '').trim()
+  return m && MODEL_RE.test(m) ? m : null
+}
 const TIMEOUT_MS = { Muse: 15 * 60_000, jcode: 300_000, opencode: 300_000 }
 
 let tasks = []
@@ -136,9 +160,9 @@ function runAgent(task) {
   const reqId = task.id
   appendJsonl(F.agentReq, {
     id: reqId, ts: Date.now(),
-    payload: { lane: task.lane, task: task.prompt, purpose: 'command', timeoutSec: 240 },
+    payload: { lane: task.lane, task: task.prompt, purpose: 'command', timeoutSec: 240, ...(task.model ? { model: task.model } : {}) },
   })
-  step(task, task.lane, `Perintah diteruskan ke ${task.lane} di VPS agent…`)
+  step(task, task.lane, `Perintah diteruskan ke ${task.lane} di VPS agent${task.model ? ' (model ' + task.model + ')' : ' (model default server)'}…`)
   let lastPreview = ''
   const deadline = Date.now() + TIMEOUT_MS[task.lane]
   const timer = setInterval(() => {
@@ -167,10 +191,10 @@ function runAgent(task) {
   }, 1500)
 }
 
-function createTask(lane, prompt, mode) {
+function createTask(lane, prompt, mode, model, models) {
   const id = 'krum' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex')
   const task = {
-    id, lane, mode, prompt, status: 'running',
+    id, lane, mode, prompt, model: model || null, models: models || null, status: 'running',
     steps: [], result: null, error: null,
     createdAt: Date.now(), updatedAt: Date.now(),
   }
@@ -181,7 +205,11 @@ function createTask(lane, prompt, mode) {
       'tidak dikirim ke WA. ' +
       (mode === 'team'
         ? 'Kamu KETUA TIM: pecah tugas, delegasikan bagian implementasi ke jcode/opencode ' +
-          'lewat `node queue-tool.js agent-ask <jcode|opencode> \'<subtugas>\'` bila cocok, ' +
+          'lewat `node queue-tool.js agent-ask <jcode|opencode> ' +
+          (models?.jcode || models?.opencode
+            ? '--model <model pilihan owner: jcode=' + (models.jcode || 'default') + ', opencode=' + (models.opencode || 'default') + '> '
+            : '') +
+          '\'<subtugas>\'` bila cocok (pakai --model sesuai lane kalau owner memilih model di atas, jangan ganti), ' +
           'verifikasi hasil mereka, lalu satu laporan rapi menyebut siapa mengerjakan apa. ' +
           'Kalau lane anggota gagal, kerjakan sendiri dan bilang jujur.'
         : 'Kerjakan sendiri sebagai Muse.') +
@@ -213,7 +241,8 @@ function send(res, code, obj) {
   res.end(body)
 }
 const pubTask = (t) => ({
-  id: t.id, lane: t.lane, mode: t.mode, prompt: t.prompt, status: t.status,
+  id: t.id, lane: t.lane, mode: t.mode, prompt: t.prompt, model: t.model || null,
+  models: t.models || null, status: t.status,
   steps: t.steps, result: t.result, error: t.error,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
 })
@@ -224,7 +253,7 @@ const server = http.createServer((req, res) => {
   const route = url.pathname.replace(/^\/krum(?=\/|$)/, '') || '/'
   if (rateLimited(ip, 'all', 120)) return send(res, 429, { error: 'rate limit' })
   if (route === '/health' && req.method === 'GET') {
-    return send(res, 200, { ok: true, service: 'krum-gateway', version: '1.3.0', pipeAlive: pipeAlive() })
+    return send(res, 200, { ok: true, service: 'krum-gateway', version: VERSION, pipeAlive: pipeAlive() })
   }
   if (route === '/pair' && req.method === 'POST') {
     if (rateLimited(ip, 'pair', 10)) return send(res, 429, { error: 'terlalu banyak percobaan pairing' })
@@ -250,14 +279,18 @@ const server = http.createServer((req, res) => {
     return
   }
   if (!authed(req)) return send(res, 401, { error: 'token salah / belum pairing' })
+  if (route === '/models' && req.method === 'GET') {
+    return send(res, 200, { ok: true, version: VERSION, source: 'kurasi RawRouter gateway (diverifikasi dari opencode models + config jcode di VPS agent 2026-12-22); model custom boleh', lanes: MODELS })
+  }
   if (route === '/status' && req.method === 'GET') {
     return send(res, 200, { ok: true, lanes: laneStatus(), ts: Date.now() })
   }
   if (route === '/sessions' && req.method === 'GET') {
     return send(res, 200, {
       sessions: [...tasks].reverse().slice(0, 50).map((t) => ({
-        id: t.id, lane: t.lane, title: t.prompt.slice(0, 80),
-        status: t.status, updatedAt: t.updatedAt,
+        id: t.id, lane: t.lane, mode: t.mode, title: t.prompt.slice(0, 80),
+        model: t.model || null, status: t.status, updatedAt: t.updatedAt,
+        preview: String(t.result || t.error || t.steps?.at(-1)?.text || '').replace(/\s+/g, ' ').slice(0, 140),
       })),
     })
   }
@@ -275,9 +308,25 @@ const server = http.createServer((req, res) => {
       const mode = ['team', 'Muse', 'jcode', 'opencode'].includes(o.mode) ? o.mode : null
       const prompt = String(o.prompt || '').trim().slice(0, 4000)
       if (!mode || !prompt) return send(res, 400, { error: 'mode (team|Muse|jcode|opencode) + prompt wajib' })
+      // Model per agent: mode jcode/opencode pakai `model`; mode team
+      // pakai `models:{jcode,opencode}` buat delegasi ketua. Muse
+      // tidak punya picker (model ikut akun) — model buat Muse ditolak
+      // jujur, bukan diam-diam diabaikan.
+      let model = null; let models = null
+      if (mode === 'jcode' || mode === 'opencode') {
+        if (o.model) { model = cleanModel(o.model); if (!model) return send(res, 400, { error: 'nama model tidak valid' }) }
+      } else if (mode === 'team') {
+        models = {}
+        for (const l of ['jcode', 'opencode']) {
+          if (o.models?.[l]) { const m = cleanModel(o.models[l]); if (!m) return send(res, 400, { error: 'nama model ' + l + ' tidak valid' }); models[l] = m }
+        }
+        if (!Object.keys(models).length) models = null
+      } else if (o.model || o.models) {
+        return send(res, 400, { error: 'Muse tidak punya pilihan model, modelnya mengikuti akun Muse' })
+      }
       if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, agent tidak bisa dihubungi sekarang' })
       const lane = mode === 'team' ? 'Muse' : mode
-      const task = createTask(lane, prompt, mode)
+      const task = createTask(lane, prompt, mode, model, models)
       send(res, 202, pubTask(task))
     })
     return
