@@ -10,7 +10,7 @@ review diff, lalu approve atau reject.
 
 Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 
-> **Status v1.3.0: SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
+> **Status v1.4.0: SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
 > (satu pintu HTTPS token-gated di VPS bot): **Muse** ketua via
 > antrean watcher SUPERMUSEBOT, **jcode** + **opencode** anggota via
 > bridge VM ke VPS agent. Mode Tim penuh / Muse / jcode / opencode
@@ -23,7 +23,7 @@ Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 
 ## Download
 
-APK debug v1.3.0 (semua lane asli via gateway): **[krum-v1.3.0.apk](https://github.com/azerodesign/krum/releases/download/v1.3.0/krum-v1.3.0.apk)**
+APK debug v1.4.0 (chat interaktif + semua lane asli via gateway): **[krum-v1.4.0.apk](https://github.com/azerodesign/krum/releases/download/v1.4.0/krum-v1.4.0.apk)**
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
@@ -47,11 +47,23 @@ Dua mode perintah:
 
 - **Tim (Beranda)** — kartu anggota; status ketiga lane dari gateway
   asli (siap/kerja/offline).
-- **Tugas** — semua mode **asli via gateway**: Tim penuh (Muse
-  ketua, delegasi ke jcode/opencode, verifikasi), Muse, jcode,
-  opencode. Langkah streaming (preview + hasil) dipantau dari
-  gateway. Mode opencode direct (tanpa gateway) tetap ada.
-- **Sesi** — riwayat tugas gateway per lane + sesi opencode direct.
+- **Tugas (chat)** — layar chat beneran ala aplikasi pesan (pola UI
+  OpenMausBot, Apache-2.0; kode ditulis sendiri, identitas Krum/Kumi
+  dipertahankan): header kontak + status agent, pilihan lane pill,
+  bubble perintah kanan, jawaban agent kiri ber-avatar, langkah
+  tool/status jadi chip aktivitas yang bisa dibuka, indikator kerja
+  berdenyut + timer, lompat ke pesan terbaru, salin hasil, ulangi
+  perintah. Composer floating membulat yang tumbuh multiline, tombol
+  kirim bundar panah-atas; saat agent kerja tombolnya jadi antre
+  (perintah antre lokal, jalan otomatis setelah selesai — gateway
+  belum punya steer/stop, jadi tidak dipalsukan; stop asli hanya di
+  mode opencode direct yang memang punya abort). Semua mode **asli
+  via gateway**; mode opencode direct tetap ada. Lampiran belum ada
+  karena backend gateway belum mendukung upload.
+- **Sesi** — daftar ala kontak: avatar lane, preview status, waktu
+  relatif, titik kerja, cari + filter lane. Tap sesi gateway membuka
+  chat-nya beneran (`GET /task/{id}`, lanjut polling kalau masih
+  jalan); sesi opencode direct membuka diff asli.
 - **Diff / Approve** — diff + approval izin asli dari opencode
   direct. Tugas via gateway hasilnya teks (belum diff terstruktur).
 - **Pairing / Pengaturan** — hubungkan pakai **kode pairing 6 angka
@@ -90,9 +102,10 @@ di tab Pairing, tapi bukan jalur normal.
 Token gateway bisa dirotasi: token baru (`openssl rand -hex 32` ke
 `~/krum-gateway/.env`, lalu `sudo systemctl restart krum-gateway`),
 lalu pairing ulang di HP pakai kode baru. Kode gateway ada di
-[`gateway/`](gateway/) repo ini. UI v1.3.0: Tugas jadi chat (bubble +
-antre perintah + ulangi), Sesi ala daftar kontak yang bisa dibuka jadi
-chat, status lane realtime, pairing kode 6 angka.
+[`gateway/`](gateway/) repo ini. UI v1.4.0: Tugas jadi chat interaktif (bubble, chip aktivitas,
+composer floating + antre perintah + ulangi + salin), Sesi ala daftar
+kontak yang bisa dibuka jadi chat, status lane realtime, pairing
+kode 6 angka (v1.3.0).
 
 ## Cara hubungkan lane opencode direct (alternatif tanpa gateway)
 
