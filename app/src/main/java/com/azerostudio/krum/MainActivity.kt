@@ -184,7 +184,7 @@ class AppState(private val context: Context) {
 
     // diff demo (keputusan dicatat lokal)
     var diffDecision by mutableStateOf(prefs.getString("diff_decision", null))
-    fun setDiffDecision(d: String?) {
+    fun decideDiff(d: String?) {
         diffDecision = d
         prefs.edit().apply { if (d == null) remove("diff_decision") else putString("diff_decision", d) }.apply()
     }
@@ -247,7 +247,7 @@ class AppState(private val context: Context) {
         if (prompt.isEmpty() || running) return
         draft = ""
         running = true
-        setDiffDecision(null)
+        decideDiff(null)
         val task = TaskItem(System.currentTimeMillis(), prompt, mode.label, "jalan (demo)", System.currentTimeMillis())
         tasks.add(0, task)
 
@@ -864,7 +864,7 @@ fun DiffScreen(state: AppState) {
                     }
                     else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { state.setDiffDecision("approve") },
+                            onClick = { state.decideDiff("approve") },
                             colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF052E12)),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -872,7 +872,7 @@ fun DiffScreen(state: AppState) {
                             Spacer(Modifier.width(4.dp)); Text("Approve", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
-                            onClick = { state.setDiffDecision("reject") },
+                            onClick = { state.decideDiff("reject") },
                             border = BorderStroke(1.dp, Red),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
                             modifier = Modifier.weight(1f),
@@ -886,7 +886,7 @@ fun DiffScreen(state: AppState) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "Reset keputusan", color = Accent, fontSize = 11.sp,
-                        modifier = Modifier.clickable { state.setDiffDecision(null) }.padding(4.dp),
+                        modifier = Modifier.clickable { state.decideDiff(null) }.padding(4.dp),
                     )
                 }
             }
