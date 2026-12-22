@@ -81,7 +81,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -111,6 +110,18 @@ import java.util.Date
 import java.util.Locale
 
 /*
+ * Krum v1.7.0 — BIG UPDATE rebranding + redesign: monogram K elegan
+ * (stem+leg ivory, arm ember-orange) di obsidian hangat, TANPA ungu/
+ * cyan; ikon family 24-grid stroke 1.8 round (skill icon-design);
+ * pola interface agent ala shadcn AI Elements diadaptasi native
+ * Compose: Trace seragam bisa dilipat (reasoning/tool/plan/subagent/
+ * confirmation), subagent card per lane, confirmation approve/deny,
+ * queue/plan checklist, prompt input + suggestion chips, model
+ * selector. Kumi tetap maskot pendukung, identitas utama monogram.
+ * Fungsionalitas v1.6.0 utuh (gateway pairing, lane asli, updater,
+ * picker model). Sekalian: blok thread tim yang nyasar di dialog
+ * model picker dipindah ke tab Sesi (tempat seharusnya).
+ *
  * Krum v1.6.0 — app Android buat ngendaliin tim AI barengan:
  * Muse ketua tim (mecah tugas + verifikasi), jcode & opencode anggota
  * yang ngerjain. User kasih perintah, tim yang jalan.
@@ -156,20 +167,25 @@ import java.util.Locale
  * naik manual.
  */
 
-private val Bg = Color(0xFF090909)
-private val Surface1 = Color(0xFF111113)
-private val Surface2 = Color(0xFF17171A)
-private val Surface3 = Color(0xFF1F1F23)
-private val Border = Color(0xFF26262C)
-private val Fg = Color(0xFFF5F5F5)
-private val Muted = Color(0xFFA1A1AA)
-private val Faint = Color(0xFF71717A)
-private val Accent = Color(0xFF00E5FF)
-private val Purple = Color(0xFF723EC3)
-private val PurpleLight = Color(0xFF9D7BEB)
-private val Green = Color(0xFF4ADE80)
-private val Red = Color(0xFFF87171)
-private val Amber = Color(0xFFFBBF24)
+// Palet v1.7.0: hitam obsidian hangat + SATU aksen utama ember-orange
+// elegan. Teks netral hangat (ivory/sand), status semantik diredam
+// (sage/merah bata/kuning madu) — bukan aksen kedua. Tanpa ungu/cyan,
+// tanpa gradient/glow dekoratif.
+private val Bg = Color(0xFF0B0908)          // obsidian
+private val Surface1 = Color(0xFF141110)
+private val Surface2 = Color(0xFF1C1815)
+private val Surface3 = Color(0xFF26201B)
+private val Border = Color(0xFF332A24)
+private val Fg = Color(0xFFF7F0E8)          // ivory hangat
+private val Muted = Color(0xFFB8A99A)
+private val Faint = Color(0xFF8A7D6F)
+private val Ember = Color(0xFFC75B12)       // orange elegant (fill)
+private val EmberLight = Color(0xFFE07A2F)  // orange elegant (teks/ikon)
+private val OnEmber = Color(0xFF1A0E04)     // teks di atas ember
+private val Accent = Color(0xFFD9B380)      // sand hangat (sekunder netral)
+private val Green = Color(0xFF86B06A)       // sage redam (status siap)
+private val Red = Color(0xFFE0655A)         // merah bata (status gagal)
+private val Amber = Color(0xFFE8A33D)       // madu (status kerja)
 
 enum class Screen(val label: String, val icon: Int) {
     TEAM("Tim", R.drawable.ic_team),
@@ -196,7 +212,7 @@ data class Member(
 )
 
 val MEMBERS = listOf(
-    Member("Muse", "Muse", "Ketua tim", "Mecah perintah jadi tugas, bagi ke anggota, verifikasi hasil", PurpleLight, R.drawable.ic_crown),
+    Member("Muse", "Muse", "Ketua tim", "Mecah perintah jadi tugas, bagi ke anggota, verifikasi hasil", EmberLight, R.drawable.ic_crown),
     Member("jcode", "jcode", "Anggota", "Lane coding cepat via jcode gateway", Accent, R.drawable.ic_bolt),
     Member("opencode", "opencode", "Anggota", "Lane coding via opencode server", Green, R.drawable.ic_terminal),
 )
@@ -1130,13 +1146,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = PurpleLight, secondary = Accent, background = Bg, surface = Surface1,
+                    primary = EmberLight, secondary = Accent, background = Bg, surface = Surface1,
+                    onPrimary = OnEmber, surfaceVariant = Surface2,
                     onBackground = Fg, onSurface = Fg, outline = Border,
                 ),
                 shapes = Shapes(
-                    small = RoundedCornerShape(10.dp),
-                    medium = RoundedCornerShape(14.dp),
-                    large = RoundedCornerShape(20.dp),
+                    small = RoundedCornerShape(8.dp),
+                    medium = RoundedCornerShape(12.dp),
+                    large = RoundedCornerShape(16.dp),
                 ),
             ) {
                 val context = LocalContext.current
@@ -1178,16 +1195,28 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
     if (showSplash) {
         Box(Modifier.fillMaxSize().background(Bg), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Image(
-                    painterResource(R.drawable.kumi_logo), contentDescription = "Kumi, maskot Krum",
-                    modifier = Modifier.size(168.dp).clip(RoundedCornerShape(36.dp)),
-                    contentScale = ContentScale.Crop,
+                // Identitas utama: monogram K. Kumi = maskot pendukung.
+                Box(
+                    Modifier.size(132.dp).clip(RoundedCornerShape(32.dp))
+                        .background(Surface1)
+                        .padding(18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_krum_logo),
+                        contentDescription = "Monogram Krum",
+                        tint = Color.Unspecified, modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    "KRUM", color = Fg, fontSize = 34.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = 10.sp,
                 )
-                Spacer(Modifier.height(16.dp))
-                Text("Krum", color = Fg, fontSize = 34.sp, fontWeight = FontWeight.Bold)
-                Text("Kumi memimpin, kru mengerjakan.", color = Muted, fontSize = 13.sp)
-                Spacer(Modifier.height(10.dp))
-                Chip("v${state.currentVersionName} · Muse ketua · jcode + opencode anggota", Amber)
+                Spacer(Modifier.height(6.dp))
+                Text("Satu perintah, tim AI yang kerja.", color = Muted, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                Chip("v${state.currentVersionName} · Muse ketua · jcode + opencode anggota", EmberLight)
             }
         }
         return
@@ -1204,7 +1233,7 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
                         icon = {
                             // Badge titik di tab Pairing kalau update tersedia.
                             if (s == Screen.PAIRING && state.updState == "ada") {
-                                BadgedBox(badge = { Badge(containerColor = Amber) }) {
+                                BadgedBox(badge = { Badge(containerColor = EmberLight) }) {
                                     Icon(
                                         painterResource(s.icon), contentDescription = s.label,
                                         modifier = Modifier.size(22.dp),
@@ -1219,9 +1248,9 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
                         },
                         label = { Text(s.label, fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = PurpleLight, selectedTextColor = PurpleLight,
+                            selectedIconColor = EmberLight, selectedTextColor = EmberLight,
                             unselectedIconColor = Faint, unselectedTextColor = Faint,
-                            indicatorColor = Surface3,
+                            indicatorColor = Ember.copy(alpha = 0.18f),
                         ),
                     )
                 }
@@ -1235,16 +1264,16 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
                 state.screen != Screen.PAIRING
             ) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Amber.copy(alpha = 0.12f)),
-                    border = BorderStroke(1.dp, Amber.copy(alpha = 0.5f)),
+                    colors = CardDefaults.cardColors(containerColor = Ember.copy(alpha = 0.14f)),
+                    border = BorderStroke(1.dp, EmberLight.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                         .clickable { state.screen = Screen.PAIRING },
                 ) {
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painterResource(R.drawable.ic_bolt), null, tint = Amber, modifier = Modifier.size(18.dp))
+                        Icon(painterResource(R.drawable.ic_bolt), null, tint = EmberLight, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Update Krum ${state.updRelease?.tag ?: ""} tersedia", color = Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Update Krum ${state.updRelease?.tag ?: ""} tersedia", color = EmberLight, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Text("Tap buat lihat catatan rilis + install dari dalam app.", color = Muted, fontSize = 11.sp)
                         }
                         Icon(
@@ -1271,7 +1300,10 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
 
 @Composable
 fun Chip(text: String, color: Color) {
-    Surface(color = color.copy(alpha = 0.14f), shape = RoundedCornerShape(50)) {
+    Surface(
+        color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+    ) {
         Text(
             text, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1283,14 +1315,97 @@ fun statusColor(status: String): Color = when (status) {
     "kerja" -> Amber
     "siap" -> Green
     "offline" -> Red
-    else -> PurpleLight // demo
+    else -> EmberLight // demo
 }
 
 @Composable
 fun Header(title: String, subtitle: String) {
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text(title, color = Fg, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = Muted, fontSize = 12.sp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Surface1)
+                .padding(7.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_krum_logo), contentDescription = "Monogram Krum",
+                tint = Color.Unspecified, modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Fg, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = Muted, fontSize = 12.sp, lineHeight = 15.sp)
+        }
+    }
+}
+
+/** Judul section seragam (pola AI Elements: label kecil + ikon). */
+@Composable
+fun SectionTitle(icon: Int, title: String, subtitle: String? = null) {
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(icon), null, tint = EmberLight, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(title, color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        }
+        if (subtitle != null) {
+            Text(subtitle, color = Faint, fontSize = 11.sp, lineHeight = 14.sp,
+                modifier = Modifier.padding(start = 22.dp, top = 2.dp))
+        }
+    }
+}
+
+/**
+ * Confirmation (pola AI Elements): pasangan approve/deny seragam di
+ * semua tempat yang minta keputusan owner (izin opencode, diff,
+ * approve update). Approve = ember, deny = outline merah bata.
+ */
+@Composable
+fun ConfirmationActions(
+    approveLabel: String, denyLabel: String,
+    onApprove: () -> Unit, onDeny: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = onApprove,
+            colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
+            shape = RoundedCornerShape(50), modifier = Modifier.weight(1f).height(42.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_check), null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(approveLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        OutlinedButton(
+            onClick = onDeny, border = BorderStroke(1.dp, Red.copy(alpha = 0.7f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
+            shape = RoundedCornerShape(50), modifier = Modifier.weight(1f).height(42.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_close), null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(denyLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** Suggestion chip (pola AI Elements) buat prompt input. */
+@Composable
+fun SuggestionChip(text: String, onClick: () -> Unit) {
+    Surface(
+        color = Surface1, shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, Border),
+        modifier = Modifier.clickable { onClick() },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_spark), null, tint = EmberLight, modifier = Modifier.size(13.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(text, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -1314,24 +1429,29 @@ fun DemoBanner(text: String) {
 @Composable
 fun ModelChip(state: AppState, lane: String) {
     val member = MEMBERS.first { it.id == lane }
+    // Model Selector (pola AI Elements): chip netral obsidian, titik
+    // warna lane, nama model mono, chevron = bisa diganti.
     Surface(
-        color = member.color.copy(alpha = 0.12f), shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, member.color.copy(alpha = 0.45f)),
+        color = Surface2, shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, Border),
         modifier = Modifier.clickable { state.pickerLane = lane },
     ) {
         Row(
-            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(painterResource(member.icon), null, tint = member.color, modifier = Modifier.size(13.dp))
+            Box(Modifier.size(6.dp).clip(CircleShape).background(member.color))
+            Spacer(Modifier.width(6.dp))
+            Icon(painterResource(R.drawable.ic_model), null, tint = Faint, modifier = Modifier.size(13.dp))
             Spacer(Modifier.width(5.dp))
             Text(
                 "$lane · ${state.modelLabel(lane).removePrefix("rawrouter/").removePrefix("default (").removeSuffix(")")}",
-                color = member.color, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                color = Fg, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(3.dp))
-            Icon(painterResource(R.drawable.ic_chevron_down), "Ganti model $lane", tint = member.color, modifier = Modifier.size(13.dp))
+            Icon(painterResource(R.drawable.ic_chevron_down), "Ganti model $lane", tint = EmberLight, modifier = Modifier.size(13.dp))
         }
     }
 }
@@ -1371,7 +1491,7 @@ fun ModelPickerDialog(state: AppState, lane: String) {
                     placeholder = { Text("Cari model…", color = Faint, fontSize = 13.sp) },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+                        focusedBorderColor = EmberLight, unfocusedBorderColor = Border,
                         focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
                         focusedTextColor = Fg, unfocusedTextColor = Fg,
                     ),
@@ -1383,7 +1503,7 @@ fun ModelPickerDialog(state: AppState, lane: String) {
                         val sel = current.isBlank()
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                .background(if (sel) Purple.copy(alpha = 0.22f) else Surface2)
+                                .background(if (sel) Ember.copy(alpha = 0.20f) else Surface2)
                                 .clickable { state.setModel(lane, "") }
                                 .padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1392,7 +1512,7 @@ fun ModelPickerDialog(state: AppState, lane: String) {
                                 Text("Default server", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Text(info.default, color = Faint, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                             }
-                            if (sel) Icon(painterResource(R.drawable.ic_check), null, tint = Green, modifier = Modifier.size(18.dp))
+                            if (sel) Icon(painterResource(R.drawable.ic_check), null, tint = EmberLight, modifier = Modifier.size(18.dp))
                         }
                         Spacer(Modifier.height(6.dp))
                     }
@@ -1400,7 +1520,7 @@ fun ModelPickerDialog(state: AppState, lane: String) {
                         val sel = current == m
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                .background(if (sel) Purple.copy(alpha = 0.22f) else Color.Transparent)
+                                .background(if (sel) Ember.copy(alpha = 0.20f) else Color.Transparent)
                                 .clickable { state.setModel(lane, m) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1417,56 +1537,6 @@ fun ModelPickerDialog(state: AppState, lane: String) {
                             }
                         }
                     }
-                    if (state.gwThread.isNotEmpty()) {
-            item {
-                Text(
-                    "Satu thread tim — semua lane + handoff", color = Fg, fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
-                )
-                Text(
-                    "Utas gabungan dari gateway (GET /thread). Tap pesan buat buka tugasnya; kirim perintah baru dari composer tab Tugas.",
-                    color = Muted, fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                )
-            }
-            items(state.gwThread.takeLast(30).reversed(), key = { "th-" + it.id }) { msg ->
-                val member = MEMBERS.firstOrNull { it.id == msg.lane }
-                val color = when (msg.kind) {
-                    "handoff" -> Amber; "prompt" -> PurpleLight; else -> member?.color ?: Muted
-                }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable { if (msg.taskId.isNotBlank()) state.openGwSession(msg.taskId) }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Box(
-                        Modifier.size(30.dp).clip(CircleShape).background(color.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(painterResource(member?.icon ?: R.drawable.ic_team), null, tint = color, modifier = Modifier.size(15.dp))
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(msg.lane, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(6.dp))
-                            Chip(msg.kind.uppercase(), color)
-                            Spacer(Modifier.width(6.dp))
-                            Text(relativeTime(msg.ts), color = Faint, fontSize = 10.sp)
-                        }
-                        Text(msg.text, color = Fg, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            item {
-                Text(
-                    "Kontak / sesi per agent", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
-                )
-            }
-        }
         if (filtered.isEmpty()) {
                         item {
                             Text(
@@ -1490,7 +1560,7 @@ fun ModelPickerDialog(state: AppState, lane: String) {
                         },
                         singleLine = true, modifier = Modifier.weight(1f),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+                            focusedBorderColor = EmberLight, unfocusedBorderColor = Border,
                             focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
                             focusedTextColor = Fg, unfocusedTextColor = Fg,
                         ),
@@ -1500,7 +1570,7 @@ fun ModelPickerDialog(state: AppState, lane: String) {
                     Button(
                         onClick = { if (custom.isNotBlank()) state.setModel(lane, custom) },
                         enabled = custom.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
                         shape = RoundedCornerShape(50),
                     ) { Text("Pakai", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                 }
@@ -1521,23 +1591,26 @@ fun TeamScreen(state: AppState) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             // hero
-            Box(
-                Modifier.fillMaxWidth()
-                    .background(Brush.horizontalGradient(listOf(Purple.copy(alpha = 0.55f), Bg)))
-                    .padding(16.dp)
-            ) {
+            Box(Modifier.fillMaxWidth().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painterResource(R.drawable.kumi_logo), contentDescription = "Kumi, maskot Krum",
-                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
+                    // Monogram = identitas utama; Kumi pendukung kecil di kanan.
+                    Box(
+                        Modifier.size(64.dp).clip(RoundedCornerShape(18.dp))
+                            .background(Surface1).padding(10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_krum_logo),
+                            contentDescription = "Monogram Krum",
+                            tint = Color.Unspecified, modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                     Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Krum", color = Fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
-                        Chip("v${state.currentVersionName}", Amber)
+                        Chip("v${state.currentVersionName}", EmberLight)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -1553,12 +1626,17 @@ fun TeamScreen(state: AppState) {
                                 "gagal" -> "gateway GAGAL"
                                 else -> "gateway BELUM PAIRING"
                             },
-                            when (state.gwState) { "terhubung" -> Green; "cek" -> Amber; "gagal" -> Red; else -> PurpleLight },
+                            when (state.gwState) { "terhubung" -> Green; "cek" -> Amber; "gagal" -> Red; else -> EmberLight },
                         )
                         if (state.ocState == "terhubung") Chip("opencode direct v${state.ocVersion}", Green)
-                        Chip(if (state.running) "kerja" else "idle", if (state.running) Amber else PurpleLight)
+                        Chip(if (state.running) "kerja" else "idle", if (state.running) Amber else EmberLight)
                     }
                 }
+                Image(
+                    painterResource(R.drawable.kumi_logo), contentDescription = "Kumi, maskot Krum",
+                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)),
+                    contentScale = ContentScale.Crop,
+                )
                 }
             }
         }
@@ -1582,15 +1660,15 @@ fun TeamScreen(state: AppState) {
         item {
             Button(
                 onClick = { state.mode = Mode.TEAM; state.screen = Screen.TASK },
-                colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp),
             ) { Text("Kasih perintah ke tim", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
         }
         item {
-            Text(
-                "Anggota tim", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
+            SectionTitle(
+                R.drawable.ic_branch, "Subagent · lane tim",
+                "Muse ketua membagi + verifikasi; jcode & opencode mengerjakan. Tap kartu buat chat lane-nya.",
             )
         }
         items(MEMBERS.indices.toList()) { i ->
@@ -1607,7 +1685,8 @@ fun TeamScreen(state: AppState) {
             ) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(42.dp).clip(CircleShape).background(m.color.copy(alpha = 0.16f)),
+                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                            .background(m.color.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(painterResource(m.icon), null, tint = m.color, modifier = Modifier.size(22.dp))
@@ -1647,19 +1726,18 @@ fun TeamScreen(state: AppState) {
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Chip(status.uppercase(), statusColor(status))
-                        Spacer(Modifier.height(4.dp))
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor(status)))
+                        Spacer(Modifier.height(6.dp))
+                        Icon(
+                            painterResource(R.drawable.ic_chevron), "Chat ${m.name}",
+                            tint = Faint, modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
             }
         }
+        item { PlanQueueCard(state) }
         item { TeamMemoryCard(state) }
-        item {
-            Text(
-                "Tugas aktif tim", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
-            )
-        }
+        item { SectionTitle(R.drawable.ic_task, "Tugas aktif tim") }
         if (state.tasks.isEmpty()) {
             item {
                 Card(
@@ -1673,7 +1751,7 @@ fun TeamScreen(state: AppState) {
                         Spacer(Modifier.height(8.dp))
                         Button(
                             onClick = { state.screen = Screen.TASK },
-                            colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
                         ) { Text("Kasih perintah", fontSize = 12.sp) }
                     }
                 }
@@ -1682,6 +1760,86 @@ fun TeamScreen(state: AppState) {
             items(state.tasks.take(3)) { t -> TaskCard(t) }
         }
         item { Spacer(Modifier.height(20.dp)) }
+    }
+}
+
+/** Plan + Queue (pola AI Elements): checklist langkah tugas aktif dan
+ *  antrean perintah lokal, satu kartu seragam. Kosong = jujur kosong. */
+@Composable
+fun PlanQueueCard(state: AppState) {
+    val active = state.tasks.firstOrNull { it.status.startsWith("jalan") }
+    val planSteps = active?.steps?.takeLast(6) ?: emptyList()
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Surface1),
+        border = BorderStroke(1.dp, Border),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_plan), null, tint = EmberLight, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("Rencana & antrean", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Chip(
+                    when {
+                        active != null -> "JALAN"
+                        state.queue.isNotEmpty() -> "${state.queue.size} ANTRE"
+                        else -> "IDLE"
+                    },
+                    if (active != null) Amber else EmberLight,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            if (active == null && state.queue.isEmpty()) {
+                Text(
+                    "Belum ada rencana jalan atau antrean. Kirim perintah di tab Tugas — langkah agent tampil di sini sebagai checklist dan sebagai Trace di chat.",
+                    color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+                )
+            }
+            if (active != null) {
+                Text(active.prompt, color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                if (planSteps.isEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PulseDot(Amber, 7); Spacer(Modifier.width(7.dp))
+                        Text("Menunggu langkah pertama agent…", color = Muted, fontSize = 11.sp)
+                    }
+                }
+                planSteps.forEachIndexed { i, st ->
+                    val last = i == planSteps.lastIndex
+                    Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
+                        if (last) {
+                            Box(Modifier.padding(top = 2.dp)) { PulseDot(Amber, 8) }
+                        } else {
+                            Icon(painterResource(R.drawable.ic_check), null, tint = Green,
+                                modifier = Modifier.size(13.dp).padding(top = 1.dp))
+                        }
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            "${st.who} · ${st.text.replace("\n", " ")}",
+                            color = if (last) Fg else Muted, fontSize = 11.sp, lineHeight = 15.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (state.queue.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text("Antrean perintah", color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                state.queue.forEachIndexed { i, (qm, qp) ->
+                    Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
+                        Icon(painterResource(R.drawable.ic_clock), null, tint = Amber,
+                            modifier = Modifier.size(13.dp).padding(top = 1.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            "${i + 1}. ke ${modeShort(qm)}: $qp",
+                            color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1712,7 +1870,7 @@ fun TeamMemoryCard(state: AppState) {
             } else {
                 if (team.decisions.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Text("Keputusan", color = PurpleLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Keputusan", color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     team.decisions.takeLast(4).forEach { Text("• $it", color = Fg, fontSize = 11.sp, lineHeight = 15.sp) }
                 }
                 if (team.files.isNotEmpty()) {
@@ -1722,7 +1880,7 @@ fun TeamMemoryCard(state: AppState) {
                 }
                 if (team.recent.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Text("Hasil terakhir tim", color = Green, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Hasil terakhir tim", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     team.recent.take(4).forEach {
                         Text(it, color = Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
@@ -1757,11 +1915,11 @@ fun TeamMemoryCard(state: AppState) {
                 for (lane in listOf("jcode", "opencode")) {
                     val sel = state.handoffLane == lane
                     Surface(
-                        color = if (sel) Purple else Surface2, shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, if (sel) Purple else Border),
+                        color = if (sel) Ember else Surface2, shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (sel) Ember else Border),
                         modifier = Modifier.clickable { state.handoffLane = lane },
                     ) {
-                        Text(lane, color = if (sel) Color.White else Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        Text(lane, color = if (sel) OnEmber else Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
                     }
                 }
@@ -1774,7 +1932,7 @@ fun TeamMemoryCard(state: AppState) {
                 placeholder = { Text("Subtugas buat ${state.handoffLane}… hasil balik diverifikasi Muse", color = Faint, fontSize = 12.sp) },
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+                    focusedBorderColor = EmberLight, unfocusedBorderColor = Border,
                     focusedTextColor = Fg, unfocusedTextColor = Fg,
                 ),
                 minLines = 2, maxLines = 4,
@@ -1783,7 +1941,7 @@ fun TeamMemoryCard(state: AppState) {
             Button(
                 onClick = { state.sendHandoff() },
                 enabled = state.handoffDraft.isNotBlank() && !state.handoffBusy,
-                colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(44.dp),
             ) {
@@ -1952,11 +2110,27 @@ fun TaskScreen(state: AppState) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box {
-                Image(
-                    painterResource(R.drawable.kumi_logo), contentDescription = "Kumi, maskot Krum",
-                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)),
-                    contentScale = ContentScale.Crop,
-                )
+                if (state.mode == Mode.TEAM) {
+                    Box(
+                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                            .background(Surface1).padding(7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_krum_logo),
+                            contentDescription = "Monogram Krum",
+                            tint = Color.Unspecified, modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    Box(
+                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                            .background(member.color.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(painterResource(member.icon), null, tint = member.color, modifier = Modifier.size(22.dp))
+                    }
+                }
                 Box(
                     Modifier.size(12.dp).clip(CircleShape)
                         .background(if (state.running) Amber else if (state.gwState == "terhubung") Green else Faint)
@@ -1970,7 +2144,7 @@ fun TaskScreen(state: AppState) {
                         if (state.mode == Mode.TEAM) "Tim Krum" else member.name,
                         color = Fg, fontSize = 17.sp, fontWeight = FontWeight.Bold,
                     )
-                    if (!realMode) { Spacer(Modifier.width(6.dp)); Chip("DEMO", PurpleLight) }
+                    if (!realMode) { Spacer(Modifier.width(6.dp)); Chip("DEMO", EmberLight) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (state.running) { PulseDot(Amber, 7); Spacer(Modifier.width(5.dp)) }
@@ -2022,7 +2196,7 @@ fun TaskScreen(state: AppState) {
                 val mm = modeMember(m)
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(50))
-                        .background(if (sel) Purple else Color.Transparent)
+                        .background(if (sel) Ember else Color.Transparent)
                         .clickable { state.mode = m }
                         .padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -2030,11 +2204,11 @@ fun TaskScreen(state: AppState) {
                 ) {
                     Icon(
                         painterResource(if (m == Mode.TEAM) R.drawable.ic_team else mm.icon), null,
-                        tint = if (sel) Color.White else mm.color, modifier = Modifier.size(14.dp),
+                        tint = if (sel) OnEmber else mm.color, modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        modeShort(m), color = if (sel) Color.White else Muted,
+                        modeShort(m), color = if (sel) OnEmber else Muted,
                         fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                     )
                 }
@@ -2080,11 +2254,17 @@ fun TaskScreen(state: AppState) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Image(
-                        painterResource(R.drawable.kumi_logo), contentDescription = "Kumi, maskot Krum",
-                        modifier = Modifier.size(96.dp).clip(RoundedCornerShape(28.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
+                    Box(
+                        Modifier.size(96.dp).clip(RoundedCornerShape(28.dp))
+                            .background(Surface1).padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_krum_logo),
+                            contentDescription = "Monogram Krum",
+                            tint = Color.Unspecified, modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                     Spacer(Modifier.height(14.dp))
                     Text("Chat ${modeShort(state.mode)} masih kosong", color = Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
@@ -2099,12 +2279,8 @@ fun TaskScreen(state: AppState) {
                         "Review pekerjaan terakhir, kasih 3 perbaikan prioritas",
                         "Buat rencana fitur baru + langkah implementasinya",
                     )) {
-                        Surface(
-                            color = Surface2, shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, Border),
-                            modifier = Modifier.padding(vertical = 3.dp).clickable { state.draft = sug },
-                        ) {
-                            Text(sug, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                        Box(Modifier.padding(vertical = 3.dp)) {
+                            SuggestionChip(sug) { state.draft = sug }
                         }
                     }
                 }
@@ -2168,18 +2344,33 @@ fun TaskScreen(state: AppState) {
             if (!atBottom && rows.size > 6) {
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 10.dp)
-                        .size(40.dp).clip(CircleShape).background(Purple)
+                        .size(40.dp).clip(CircleShape).background(Ember)
                         .clickable { scope.launch { listState.animateScrollToItem(rows.lastIndex) } },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(painterResource(R.drawable.ic_chevron_down), "Lompat ke pesan terbaru", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.ic_chevron_down), "Lompat ke pesan terbaru", tint = OnEmber, modifier = Modifier.size(20.dp))
                 }
             }
         }
 
-        // Composer floating: tumbuh multiline, chip antre di atasnya,
-        // kirim bundar panah-atas / jam-antre, stop cuma opencode direct.
+        // Prompt Input (pola AI Elements): suggestion chips saat draft
+        // kosong, antrean (queue) di atas composer, composer floating
+        // tumbuh multiline, kirim bundar panah-atas / jam-antre, stop
+        // cuma opencode direct.
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (state.draft.isBlank() && rows.isNotEmpty() && !state.running) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (sug in listOf(
+                        "Lanjutkan, verifikasi hasilnya",
+                        "Ringkas jadi 3 poin",
+                        "Cek status semua lane",
+                    )) { SuggestionChip(sug) { state.draft = sug } }
+                }
+            }
             state.queue.forEachIndexed { qi, (qm, qp) ->
                 Surface(
                     color = Amber.copy(alpha = 0.10f), shape = RoundedCornerShape(14.dp),
@@ -2195,7 +2386,7 @@ fun TaskScreen(state: AppState) {
                         Icon(painterResource(R.drawable.ic_clock), null, tint = Amber, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "Antre ke ${modeShort(qm)}: $qp", color = Amber, fontSize = 11.sp,
+                            "Antre ${qi + 1} · ke ${modeShort(qm)}: $qp", color = Amber, fontSize = 11.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         )
                         Icon(
@@ -2207,7 +2398,7 @@ fun TaskScreen(state: AppState) {
             }
             Surface(
                 color = Surface2, shape = RoundedCornerShape(26.dp),
-                border = BorderStroke(1.dp, if (composerFocused) PurpleLight else Border),
+                border = BorderStroke(1.dp, if (composerFocused) EmberLight else Border),
                 shadowElevation = 10.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -2218,7 +2409,7 @@ fun TaskScreen(state: AppState) {
                         modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp, max = 132.dp)
                             .onFocusChanged { composerFocused = it.isFocused },
                         textStyle = TextStyle(color = Fg, fontSize = 15.sp, lineHeight = 21.sp),
-                        cursorBrush = SolidColor(PurpleLight),
+                        cursorBrush = SolidColor(EmberLight),
                         maxLines = 6,
                         decorationBox = { inner ->
                             Box {
@@ -2243,7 +2434,7 @@ fun TaskScreen(state: AppState) {
                                 when {
                                     state.running -> Amber
                                     realMode -> Green
-                                    else -> PurpleLight
+                                    else -> EmberLight
                                 }
                             )
                         )
@@ -2278,14 +2469,14 @@ fun TaskScreen(state: AppState) {
                         val canSend = state.draft.isNotBlank() && state.draft.length <= 3000
                         Box(
                             Modifier.size(40.dp).clip(CircleShape)
-                                .background(if (canSend) Purple else Surface3)
+                                .background(if (canSend) Ember else Surface3)
                                 .clickable(enabled = canSend) { state.send() },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 painterResource(if (state.running) R.drawable.ic_clock else R.drawable.ic_arrow_up),
                                 if (state.running) "Antrekan perintah" else "Kirim perintah",
-                                tint = if (canSend) Color.White else Faint,
+                                tint = if (canSend) OnEmber else Faint,
                                 modifier = Modifier.size(19.dp),
                             )
                         }
@@ -2301,16 +2492,17 @@ private fun UserBubble(t: TaskItem) {
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth(0.86f)) {
             Surface(
-                color = Purple, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
+                color = Ember, shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
             ) {
                 Text(
-                    t.prompt, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp,
+                    t.prompt, color = OnEmber, fontSize = 14.sp, lineHeight = 19.sp,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!t.real) { Chip("DEMO", PurpleLight); Spacer(Modifier.width(5.dp)) }
+                if (!t.real) { Chip("DEMO", EmberLight); Spacer(Modifier.width(5.dp)) }
                 Text(
                     SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date(t.createdAt)),
                     color = Faint, fontSize = 10.sp,
@@ -2327,7 +2519,7 @@ private fun AgentBubble(row: ChatRow) {
     val color = member?.color ?: Muted
     Row(Modifier.fillMaxWidth()) {
         Box(
-            Modifier.size(30.dp).clip(CircleShape).background(color.copy(alpha = 0.16f)),
+            Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(painterResource(member?.icon ?: R.drawable.ic_task), null, tint = color, modifier = Modifier.size(16.dp))
@@ -2354,40 +2546,98 @@ private fun AgentBubble(row: ChatRow) {
     }
 }
 
+/** Klasifikasi langkah buat Trace: satu bentuk, ikon per jenis. */
+private fun traceKind(text: String): Pair<Int, String> {
+    val t = text.lowercase()
+    return when {
+        t.contains("minta izin") || t.contains("izin") && t.contains("approve") ->
+            R.drawable.ic_shield to "Confirmation"
+        text.startsWith("Tool:") || text.startsWith("…") || t.contains("tool") ->
+            R.drawable.ic_tool to "Tool"
+        t.contains("handoff") || t.contains("delegasi") || t.contains("diteruskan") ->
+            R.drawable.ic_branch to "Subagent"
+        t.contains("assign") || t.contains("rencana") || t.contains("plan") ->
+            R.drawable.ic_plan to "Plan"
+        else -> R.drawable.ic_spark to "Reasoning"
+    }
+}
+
+/**
+ * Trace (pola AI Elements): semua langkah agent — reasoning, tool,
+ * plan, subagent, confirmation — satu bentuk baris seragam yang bisa
+ * dilipat. Header = ringkasan/status, isi = timeline vertikal.
+ */
 @Composable
 private fun ActivityChipRow(row: ChatRow, expanded: Boolean, onToggle: () -> Unit) {
     val steps = if (row.group.isNotEmpty()) row.group else listOfNotNull(row.step)
     if (steps.isEmpty()) return
     val running = row.task.status.startsWith("jalan")
+    val (headIcon, _) = traceKind(steps.last().text)
     Column(Modifier.fillMaxWidth().padding(start = 38.dp)) {
-        Row(
-            Modifier.clip(RoundedCornerShape(50)).background(Surface2)
-                .clickable { onToggle() }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            color = Surface1, shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, if (running) EmberLight.copy(alpha = 0.45f) else Border),
+            modifier = Modifier.fillMaxWidth().clickable { onToggle() },
         ) {
-            if (running) { PulseDot(Amber, 6); Spacer(Modifier.width(6.dp)) }
-            Text(
-                if (running) steps.last().text.replace("\n", " ").take(64)
-                else "Aktivitas · ${steps.size} langkah",
-                color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                painterResource(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron),
-                if (expanded) "Tutup aktivitas" else "Lihat aktivitas",
-                tint = Faint, modifier = Modifier.size(12.dp),
-            )
+            Row(
+                Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(headIcon), null,
+                    tint = if (running) EmberLight else Faint, modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    if (running) steps.last().text.replace("\n", " ").take(64)
+                    else "Trace · ${steps.size} langkah",
+                    color = if (running) Fg else Muted, fontSize = 11.sp,
+                    fontWeight = if (running) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (running) { PulseDot(Amber, 6); Spacer(Modifier.width(6.dp)) }
+                Icon(
+                    painterResource(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron),
+                    if (expanded) "Tutup trace" else "Lihat trace",
+                    tint = Faint, modifier = Modifier.size(14.dp),
+                )
+            }
         }
         if (expanded) {
             Spacer(Modifier.height(4.dp))
-            Column(
-                Modifier.clip(RoundedCornerShape(14.dp)).background(Surface1)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Surface(
+                color = Surface1, shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Border),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                for (st in steps) {
-                    Text("${st.who} · ${st.text}", color = Faint, fontSize = 11.sp, lineHeight = 15.sp)
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                    steps.forEachIndexed { i, st ->
+                        val (icon, kind) = traceKind(st.text)
+                        Row(verticalAlignment = Alignment.Top) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    Modifier.size(22.dp).clip(CircleShape)
+                                        .background(Surface2),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(painterResource(icon), null, tint = EmberLight, modifier = Modifier.size(12.dp))
+                                }
+                                if (i != steps.lastIndex) {
+                                    Box(Modifier.width(1.dp).height(14.dp).background(Border))
+                                }
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f).padding(bottom = 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(kind, color = EmberLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("${st.who} · ${st.time}", color = Faint, fontSize = 10.sp)
+                                }
+                                Text(st.text, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2534,7 +2784,7 @@ fun SessionsScreen(state: AppState) {
                         value = query, onValueChange = { query = it },
                         modifier = Modifier.weight(1f),
                         textStyle = TextStyle(color = Fg, fontSize = 14.sp),
-                        cursorBrush = SolidColor(PurpleLight),
+                        cursorBrush = SolidColor(EmberLight),
                         singleLine = true,
                         decorationBox = { inner ->
                             Box {
@@ -2560,12 +2810,12 @@ fun SessionsScreen(state: AppState) {
                     val sel = filter == f
                     val count = all.count { f == "Semua" || it.lane == f || (f == "Demo" && it.kind == "demo") }
                     Surface(
-                        color = if (sel) Purple else Surface2, shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, if (sel) Purple else Border),
+                        color = if (sel) Ember else Surface2, shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (sel) Ember else Border),
                         modifier = Modifier.clickable { filter = f },
                     ) {
                         Text(
-                            "$f · $count", color = if (sel) Color.White else Muted,
+                            "$f · $count", color = if (sel) OnEmber else Muted,
                             fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
@@ -2574,6 +2824,56 @@ fun SessionsScreen(state: AppState) {
             }
             Spacer(Modifier.height(8.dp))
         }
+            if (state.gwThread.isNotEmpty()) {
+    item {
+        Text(
+            "Thread tim — semua lane + handoff", color = Fg, fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
+        )
+        Text(
+            "Utas gabungan dari gateway (GET /thread). Tap pesan buat buka tugasnya; kirim perintah baru dari composer tab Tugas.",
+            color = Muted, fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        )
+    }
+    items(state.gwThread.takeLast(30).reversed(), key = { "th-" + it.id }) { msg ->
+        val member = MEMBERS.firstOrNull { it.id == msg.lane }
+        val color = when (msg.kind) {
+            "handoff" -> Amber; "prompt" -> EmberLight; else -> member?.color ?: Muted
+        }
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { if (msg.taskId.isNotBlank()) state.openGwSession(msg.taskId) }
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(
+                Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(member?.icon ?: R.drawable.ic_team), null, tint = color, modifier = Modifier.size(15.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(msg.lane, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    Chip(msg.kind.uppercase(), color)
+                    Spacer(Modifier.width(6.dp))
+                    Text(relativeTime(msg.ts), color = Faint, fontSize = 10.sp)
+                }
+                Text(msg.text, color = Fg, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    item {
+        Text(
+            "Sesi per agent", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+        )
+    }
+}
         if (state.gwError.isNotBlank() && state.gwState == "terhubung") {
             item {
                 Text(
@@ -2588,11 +2888,17 @@ fun SessionsScreen(state: AppState) {
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 36.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Image(
-                        painterResource(R.drawable.kumi_logo), contentDescription = "Kumi, maskot Krum",
-                        modifier = Modifier.size(72.dp).clip(RoundedCornerShape(22.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
+                    Box(
+                        Modifier.size(72.dp).clip(RoundedCornerShape(22.dp))
+                            .background(Surface1).padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_krum_logo),
+                            contentDescription = "Monogram Krum",
+                            tint = Color.Unspecified, modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     Text(
                         if (query.isNotBlank()) "Nggak ada sesi cocok \"$query\"" else "Belum ada sesi di filter ini",
@@ -2605,7 +2911,7 @@ fun SessionsScreen(state: AppState) {
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = { state.screen = Screen.TASK },
-                        colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
                         shape = RoundedCornerShape(50),
                     ) { Text("Ke Tugas", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                 }
@@ -2613,7 +2919,7 @@ fun SessionsScreen(state: AppState) {
         }
         items(filtered, key = { it.kind + it.id }) { s ->
             val member = MEMBERS.firstOrNull { it.id == s.lane }
-            val color = member?.color ?: PurpleLight
+            val color = member?.color ?: EmberLight
             val isWorking = s.status == "running" || s.status == "queued"
             Row(
                 Modifier.fillMaxWidth()
@@ -2629,7 +2935,7 @@ fun SessionsScreen(state: AppState) {
             ) {
                 Box {
                     Box(
-                        Modifier.size(48.dp).clip(CircleShape).background(color.copy(alpha = 0.15f)),
+                        Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(color.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(painterResource(member?.icon ?: R.drawable.ic_sessions), null, tint = color, modifier = Modifier.size(23.dp))
@@ -2656,7 +2962,7 @@ fun SessionsScreen(state: AppState) {
                         Spacer(Modifier.width(5.dp))
                         if (s.kind != "gateway") Chip(
                             if (s.kind == "opencode") "DIRECT" else "DEMO",
-                            if (s.kind == "opencode") Accent else PurpleLight,
+                            if (s.kind == "opencode") Accent else EmberLight,
                         )
                     }
                     Text(
@@ -2683,16 +2989,16 @@ fun SessionsScreen(state: AppState) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             relativeTime(s.updatedAt),
-                            color = if (s.unread) Green else Faint, fontSize = 10.sp,
+                            color = if (s.unread) EmberLight else Faint, fontSize = 10.sp,
                             fontWeight = if (s.unread) FontWeight.Bold else FontWeight.Normal,
                         )
                         if (s.unread) {
                             Spacer(Modifier.width(5.dp))
                             Box(
-                                Modifier.size(18.dp).clip(CircleShape).background(Green),
+                                Modifier.size(18.dp).clip(CircleShape).background(Ember),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("1", color = Color(0xFF052E12), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("1", color = OnEmber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -2704,7 +3010,7 @@ fun SessionsScreen(state: AppState) {
                         },
                         when (s.status) {
                             "done", "asli" -> Green; "failed" -> Red
-                            "running", "queued" -> Amber; else -> PurpleLight
+                            "running", "queued" -> Amber; else -> EmberLight
                         },
                     )
                 }
@@ -2763,19 +3069,11 @@ fun DiffScreen(state: AppState) {
                         color = Muted, fontSize = 12.sp, lineHeight = 15.sp, fontFamily = FontFamily.Monospace,
                     )
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { state.replyOcPermission(perm.id, true) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF052E12)),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Setujui sekali", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                        OutlinedButton(
-                            onClick = { state.replyOcPermission(perm.id, false) },
-                            border = BorderStroke(1.dp, Red),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Tolak", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                    }
+                    ConfirmationActions(
+                        approveLabel = "Setujui sekali", denyLabel = "Tolak",
+                        onApprove = { state.replyOcPermission(perm.id, true) },
+                        onDeny = { state.replyOcPermission(perm.id, false) },
+                    )
                 }
             }
         }
@@ -2797,7 +3095,7 @@ fun DiffScreen(state: AppState) {
                     if (df.patch.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
                         Box(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D0D10))
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D0A08))
                                 .horizontalScroll(rememberScrollState()).padding(10.dp)
                         ) {
                             Column {
@@ -2838,7 +3136,7 @@ fun DiffScreen(state: AppState) {
                 Text("Dari jcode (implementasi), diverifikasi Muse — contoh demo", color = Faint, fontSize = 10.sp)
                 Spacer(Modifier.height(10.dp))
                 Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D0D10))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D0A08))
                         .horizontalScroll(rememberScrollState()).padding(10.dp)
                 ) {
                     Column {
@@ -2874,25 +3172,11 @@ fun DiffScreen(state: AppState) {
                         Spacer(Modifier.width(6.dp))
                         Text("Di-reject (demo, lokal aja). Tim bakal revisi kalau lane beneran nyambung.", color = Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                    else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { state.decideDiff("approve") },
-                            colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF052E12)),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_check), null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp)); Text("Approve", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { state.decideDiff("reject") },
-                            border = BorderStroke(1.dp, Red),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_close), null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp)); Text("Reject", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
+                    else -> ConfirmationActions(
+                        approveLabel = "Approve", denyLabel = "Reject",
+                        onApprove = { state.decideDiff("approve") },
+                        onDeny = { state.decideDiff("reject") },
+                    )
                 }
                 if (state.diffDecision != null) {
                     Spacer(Modifier.height(6.dp))
@@ -2921,7 +3205,7 @@ fun LaneField(label: String, value: String, placeholder: String, secret: Boolean
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         modifier = Modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+            focusedBorderColor = EmberLight, unfocusedBorderColor = Border,
             focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
             focusedTextColor = Fg, unfocusedTextColor = Fg,
         ),
@@ -2936,8 +3220,8 @@ fun PairingScreen(state: AppState) {
         Header("Pairing / Pengaturan", "Hubungkan HP ini ke tim AI kamu — sekali aja, pakai kode 6 angka")
         // Penjelasan beda kode vs token (akar error 401 kemarin) — cuma sebelum terhubung
         if (state.gwState != "terhubung") Card(
-            colors = CardDefaults.cardColors(containerColor = Purple.copy(alpha = 0.12f)),
-            border = BorderStroke(1.dp, PurpleLight.copy(alpha = 0.45f)),
+            colors = CardDefaults.cardColors(containerColor = Ember.copy(alpha = 0.12f)),
+            border = BorderStroke(1.dp, EmberLight.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         ) {
             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2969,7 +3253,7 @@ fun PairingScreen(state: AppState) {
                     Chip(when (state.gwState) {
                         "terhubung" -> "TERHUBUNG"; "cek" -> "NGECEK\u2026"
                         "gagal" -> "GAGAL"; else -> "BELUM PAIRING"
-                    }, when (state.gwState) { "terhubung" -> Green; "cek" -> Amber; "gagal" -> Red; else -> PurpleLight })
+                    }, when (state.gwState) { "terhubung" -> Green; "cek" -> Amber; "gagal" -> Red; else -> EmberLight })
                 }
                 if (state.gwLastCheck.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
@@ -3002,7 +3286,7 @@ fun PairingScreen(state: AppState) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = PurpleLight, unfocusedBorderColor = Border,
+                        focusedBorderColor = EmberLight, unfocusedBorderColor = Border,
                         focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
                         focusedTextColor = Fg, unfocusedTextColor = Fg,
                     ),
@@ -3012,7 +3296,7 @@ fun PairingScreen(state: AppState) {
                 Button(
                     onClick = { state.pairWithCode() },
                     enabled = state.pairCode.length == 6 && state.gwState != "cek",
-                    colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
                     modifier = Modifier.fillMaxWidth().height(50.dp),
                 ) { Text(if (state.gwState == "cek") "Menghubungkan\u2026" else "3. Hubungkan dengan kode ini", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                 }
@@ -3157,7 +3441,7 @@ fun PairingScreen(state: AppState) {
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = { state.savePairing() },
-            colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+            colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp),
         ) { Text("Simpan lokal", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
         if (state.pairingSaved) {
@@ -3240,7 +3524,7 @@ fun UpdateCard(state: AppState) {
                         "ada", "unduh" -> Amber
                         "terbaru" -> Green
                         "gagal" -> Red
-                        else -> PurpleLight
+                        else -> EmberLight
                     },
                 )
             }
@@ -3319,7 +3603,7 @@ fun UpdateCard(state: AppState) {
                     Button(
                         onClick = { state.downloadAndInstallUpdate() },
                         enabled = state.updState != "unduh",
-                        colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
@@ -3350,7 +3634,7 @@ fun UpdateCard(state: AppState) {
                 Button(
                     onClick = { state.requestUpdateProposal() },
                     enabled = state.gwState == "terhubung",
-                    colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
                     modifier = Modifier.weight(1f),
                 ) { Text("Minta usulan update", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                 OutlinedButton(
@@ -3369,7 +3653,11 @@ fun UpdateCard(state: AppState) {
                 Dialog(onDismissRequest = { confirmApprove = false }) {
                     Surface(color = Surface1, shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Border)) {
                         Column(Modifier.padding(18.dp)) {
-                            Text("Approve update disiapkan?", color = Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(painterResource(R.drawable.ic_shield), null, tint = EmberLight, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Approve update disiapkan?", color = Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 "Muse (ketua) akan mengerjakan usulan update terakhir, verifikasi CI, lalu menyiapkan branch/PR + release DRAFT. " +
@@ -3377,19 +3665,11 @@ fun UpdateCard(state: AppState) {
                                 color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
                             )
                             Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { confirmApprove = false },
-                                    border = BorderStroke(1.dp, Border),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Muted),
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Batal", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                                Button(
-                                    onClick = { confirmApprove = false; state.approveUpdateRelease() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF052E12)),
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Approve", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            }
+                            ConfirmationActions(
+                                approveLabel = "Approve", denyLabel = "Batal",
+                                onApprove = { confirmApprove = false; state.approveUpdateRelease() },
+                                onDeny = { confirmApprove = false },
+                            )
                         }
                     }
                 }
