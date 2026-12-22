@@ -349,8 +349,21 @@ class AppState(private val context: Context) {
 
     fun savePairing() {
         prefs.edit().putString("gateway_addr", gatewayAddr.trim()).apply()
-        if (gatewayToken.isNotBlank()) { TokenStore.write(context, "gateway", gatewayToken.trim()); gatewayHasToken = true }
+        val gwInput = gatewayToken.trim()
         gatewayToken = ""
+        if (gwInput.isNotBlank() && gwInput.replace(" ", "").all { it.isDigit() } && gwInput.replace(" ", "").length <= 8) {
+            // Kode pairing sekali pakai -> tukar jadi token asli.
+            gwState = "cek"; gwError = ""
+            bg {
+                try {
+                    val token = KrumGatewayClient(gatewayAddr, "").pair(gwInput)
+                    TokenStore.write(context, "gateway", token)
+                    main.post { gatewayHasToken = true; checkGateway() }
+                } catch (e: Exception) {
+                    main.post { gwState = "gagal"; gwError = e.message ?: "kode pairing ditolak" }
+                }
+            }
+        } else if (gwInput.isNotBlank()) { TokenStore.write(context, "gateway", gwInput); gatewayHasToken = true }
         prefs.edit()
             .putString("claude_addr", claudeAddr.trim())
             .putString("jcode_addr", jcodeAddr.trim())
