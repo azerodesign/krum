@@ -4,6 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
+import android.util.Base64
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -12,6 +18,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
@@ -82,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -105,11 +113,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /*
+ * Krum v1.8.0 — Usulan Update tim mulus dari dalam app: kartu Usulan
+ * Update (tab Pairing) menampilkan usulan terstruktur tim (judul/
+ * alasan/rencana/risiko) dari gateway GET /proposals; owner tap
+ * Approve/Reject; approve = tugas gateway nyata ke Muse ketua
+ * (delegasi jcode/opencode), progress + hasil (ringkasan diff/CI/
+ * versi draft) balik ke kartu buat owner nilai. Guardrail keras:
+ * tidak ada rilis publik/tag/merge main otomatis — hasil selalu
+ * draft/usulan, rilis + install keputusan owner via updater.
+ * Attachment foto (dari jalur v1.7.0 attachment, kini gabung dengan
+ * rebranding orange/obsidian v1.7.0 terbit): photo picker sistem,
+ * preview + batal, caption opsional, resize/re-encode maks 2048px
+ * (EXIF/GPS terbuang), gateway validasi magic bytes maks 6 MB,
+ * mode Tim/Muse saja.
+ *
  * Krum v1.7.0 — BIG UPDATE rebranding + redesign: monogram K elegan
  * (stem+leg ivory, arm ember-orange) di obsidian hangat, TANPA ungu/
  * cyan; ikon family 24-grid stroke 1.8 round (skill icon-design);
@@ -229,7 +252,16 @@ data class TaskItem(
     /** true = tugas asli ke server opencode, bukan simulasi demo. */
     val real: Boolean = false,
     var sessionId: String? = null,
+    /** Attachment foto: thumbnail hanya memori, hasImage persisten. */
+    val hasImage: Boolean = false,
+    val imageThumb: Bitmap? = null,
 )
+
+/** Foto terpilih yang sudah disiapkan buat kirim. */
+data class PendingImage(val thumb: Bitmap, val image: GwImage, val label: String)
+
+/** Perintah antre lokal saat agent kerja (foto ikut antre). */
+data class QueuedCmd(val mode: Mode, val prompt: String, val image: PendingImage? = null)
 
 data class LaneSession(
     val id: String,
@@ -253,7 +285,7 @@ class AppState(private val context: Context) {
 
     val tasks = mutableStateListOf<TaskItem>()
     /** Antrean lokal perintah saat agent kerja (gateway tanpa steer). */
-    val queue = mutableStateListOf<Pair<Mode, String>>()
+    val queue = mutableStateListOf<QueuedCmd>()
     val sessions = mutableStateListOf<LaneSession>()
 
     // konfigurasi pairing per lane (disimpan lokal saja)
@@ -302,6 +334,188 @@ class AppState(private val context: Context) {
     var modelsSource by mutableStateOf("kurasi lokal (belum ambil dari gateway)")
     var pickerLane by mutableStateOf<String?>(null) // "jcode" | "opencode"
     var attachNote by mutableStateOf("")
+    // --- attachment foto (v1.7.0) ---
+    var pendingImage by mutableStateOf<PendingImage?>(null)
+    var attachPreparing by mutableStateOf(false)
+
+    fun clearPendingImage() { pendingImage = null; attachNote = "" }
+
+    /**
+     * Siapkan foto dari photo picker di background: decode hemat
+     * memori (sample), betulkan rotasi EXIF, resize maks 2048px,
+     * re-encode (JPEG q88 / PNG bila sumber PNG) — EXIF/GPS ikut
+     * terbuang, ukuran jauh di bawah batas gateway 6 MB. GIF
+     * diteruskan apa adanya (animasi utuh) maks 6 MB.
+     */
+    fun attachImage(uri: Uri) {
+        attachPreparing = true; attachNote = ""
+        bg {
+            try {
+                val prepared = prepareImage(uri)
+                main.post { pendingImage = prepared; attachPreparing = false }
+            } catch (e: Exception) {
+                main.post {
+                    attachPreparing = false
+                    attachNote = "Foto gagal disiapkan: " + (e.message ?: "file tidak bisa dibaca")
+                }
+            }
+        }
+    }
+
+    private fun prepareImage(uri: Uri): PendingImage {
+        val cr = context.contentResolver
+        val mime = cr.getType(uri) ?: ""
+        if (mime == "image/gif") {
+            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw Exception("file GIF tidak bisa dibuka")
+            if (bytes.size > 6 * 1024 * 1024) throw Exception("GIF lebih dari 6 MB, pilih yang lebih kecil")
+            val thumbBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw Exception("GIF tidak bisa didecode")
+            return PendingImage(
+                thumbBmp, GwImage("image/gif", Base64.encodeToString(bytes, Base64.NO_WRAP), bytes.size),
+                "GIF · ${fmtBytes(bytes.size)}",
+            )
+        }
+        // Bounds dulu, lalu decode dengan sample biar foto 50MP tidak OOM.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw Exception("bukan gambar yang bisa dibaca")
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 2048 || bounds.outHeight / (sample * 2) >= 2048) sample *= 2
+        var bmp = cr.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: throw Exception("gambar tidak bisa didecode")
+        // Rotasi EXIF (foto kamera sering miring tanpa ini).
+        try {
+            val deg = cr.openInputStream(uri)?.use { input ->
+                when (ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } ?: 0f
+            if (deg != 0f) {
+                val m = Matrix().apply { postRotate(deg) }
+                bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            }
+        } catch (_: Exception) { /* EXIF rusak: kirim apa adanya */ }
+        // Resize + encode; kalau masih kegedean, turunkan bertahap.
+        var maxDim = 2048
+        var quality = 88
+        val asPng = mime == "image/png"
+        while (true) {
+            val scaled = scaleDown(bmp, maxDim)
+            val out = ByteArrayOutputStream()
+            val ok = if (asPng) scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+                     else scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            if (!ok) throw Exception("gambar gagal di-encode")
+            val bytes = out.toByteArray()
+            if (bytes.size <= 5_500_000 || maxDim <= 1024) {
+                if (bytes.size > 6 * 1024 * 1024) throw Exception("foto tetap lebih dari 6 MB setelah dikecilkan")
+                val outMime = if (asPng) "image/png" else "image/jpeg"
+                val ext = if (asPng) "PNG" else "JPEG"
+                return PendingImage(
+                    scaleDown(scaled, 512),
+                    GwImage(outMime, Base64.encodeToString(bytes, Base64.NO_WRAP), bytes.size),
+                    "$ext ${scaled.width}×${scaled.height} · ${fmtBytes(bytes.size)}",
+                )
+            }
+            maxDim = (maxDim * 3) / 4; quality = (quality - 10).coerceAtLeast(65)
+        }
+    }
+
+    private fun scaleDown(bmp: Bitmap, maxDim: Int): Bitmap {
+        val longest = maxOf(bmp.width, bmp.height)
+        if (longest <= maxDim) return bmp
+        val ratio = maxDim.toFloat() / longest
+        return Bitmap.createScaledBitmap(
+            bmp, (bmp.width * ratio).toInt().coerceAtLeast(1),
+            (bmp.height * ratio).toInt().coerceAtLeast(1), true,
+        )
+    }
+
+    private fun fmtBytes(n: Int): String =
+        if (n >= 1024 * 1024) String.format(Locale("id", "ID"), "%.1f MB", n / 1048576.0)
+        else "${(n / 1024).coerceAtLeast(1)} KB"
+
+
+
+    // --- Usulan Update tim (v1.8.0): gateway /proposals ---
+    val proposals = mutableStateListOf<GwProposal>()
+    var proposalsBusy by mutableStateOf(false)
+    var proposalsError by mutableStateOf("")
+    var proposalsLoaded by mutableStateOf(false)
+
+    fun loadProposals() {
+        if (!gatewayHasToken || proposalsBusy) return
+        proposalsBusy = true
+        bg {
+            try {
+                val list = gwClient().proposals()
+                main.post {
+                    proposals.clear(); proposals.addAll(list)
+                    proposalsError = ""; proposalsLoaded = true; proposalsBusy = false
+                }
+            } catch (e: Exception) {
+                main.post {
+                    proposalsBusy = false; proposalsLoaded = true
+                    proposalsError = "Usulan gagal dimuat: " + (e.message ?: "gateway tidak menjawab") +
+                        " (gateway lama? update gateway ke v1.8.0)"
+                }
+            }
+        }
+    }
+
+    /** Minta tim audit + usulkan update (terstruktur, bukan rilis). */
+    fun requestProposal() {
+        if (!gatewayHasToken || proposalsBusy) return
+        proposalsBusy = true; proposalsError = ""
+        bg {
+            try {
+                gwClient().requestProposal(
+                    currentVersionName,
+                    mapOf("jcode" to jcodeModel, "opencode" to opencodeModel)
+                        .filterValues { it.isNotBlank() },
+                )
+                main.post { proposalsBusy = false; loadProposals() }
+            } catch (e: Exception) {
+                main.post { proposalsBusy = false; proposalsError = "Minta usulan gagal: " + (e.message ?: "gateway tidak menjawab") }
+            }
+        }
+    }
+
+    /** Owner approve: gateway buat tugas nyata ke Muse ketua. */
+    fun approveProposal(id: String) {
+        if (!gatewayHasToken || proposalsBusy) return
+        proposalsBusy = true; proposalsError = ""
+        bg {
+            try {
+                gwClient().approveProposal(
+                    id,
+                    mapOf("jcode" to jcodeModel, "opencode" to opencodeModel)
+                        .filterValues { it.isNotBlank() },
+                )
+                main.post { proposalsBusy = false; loadProposals(); checkGateway() }
+            } catch (e: Exception) {
+                main.post { proposalsBusy = false; proposalsError = "Approve gagal: " + (e.message ?: "gateway tidak menjawab") }
+            }
+        }
+    }
+
+    fun rejectProposal(id: String) {
+        if (!gatewayHasToken || proposalsBusy) return
+        proposalsBusy = true; proposalsError = ""
+        bg {
+            try {
+                gwClient().rejectProposal(id)
+                main.post { proposalsBusy = false; loadProposals() }
+            } catch (e: Exception) {
+                main.post { proposalsBusy = false; proposalsError = "Reject gagal: " + (e.message ?: "gateway tidak menjawab") }
+            }
+        }
+    }
 
     fun modelOf(lane: String): String = if (lane == "jcode") jcodeModel else opencodeModel
     fun setModel(lane: String, model: String) {
@@ -681,14 +895,28 @@ class AppState(private val context: Context) {
      */
     fun send() {
         val prompt = draft.trim()
-        if (prompt.isEmpty()) return
+        val image = pendingImage
+        if (prompt.isEmpty() && image == null) return
+        if (image != null) {
+            // Foto hanya jalur gateway ke Muse (ketua). Lane anggota
+            // langsung + demo/direct tidak memegang file-nya — tolak
+            // jujur, foto + caption tetap di composer, tidak hilang.
+            if (!gatewayHasToken) {
+                attachNote = "Foto butuh pairing gateway dulu (tab Pairing) — tanpa gateway foto tidak bisa dikirim."
+                return
+            }
+            if (mode == Mode.JCODE || mode == Mode.OPENCODE) {
+                attachNote = "Foto hanya bisa ke Tim penuh / Muse aja (ketua yang melihat gambar, lalu bisa delegasikan ke anggota). Ganti mode di atas, foto tetap terlampir."
+                return
+            }
+        }
         if (running) {
-            // Agent lagi kerja: antre lokal, jalan otomatis setelah selesai.
-            queue.add(mode to prompt)
-            draft = ""
+            // Agent lagi kerja: antre lokal (foto ikut), jalan otomatis.
+            queue.add(QueuedCmd(mode, prompt, image))
+            draft = ""; pendingImage = null; attachNote = ""
             return
         }
-        if (gatewayHasToken) { sendGateway(prompt); return }
+        if (gatewayHasToken) { sendGateway(prompt, image); return }
         if (mode == Mode.OPENCODE) { sendOpencode(prompt); return }
         draft = ""
         running = true
@@ -744,7 +972,7 @@ class AppState(private val context: Context) {
     fun sendPreset(prompt: String) {
         mode = Mode.TEAM
         screen = Screen.TASK
-        if (running) { queue.add(Mode.TEAM to prompt); return }
+        if (running) { queue.add(QueuedCmd(Mode.TEAM, prompt)); return }
         draft = prompt
         send()
     }
@@ -773,38 +1001,24 @@ class AppState(private val context: Context) {
         }
     }
 
-    /** Minta tim AUDIT + USULKAN update Krum. Bukan rilis: proposal dulu. */
-    fun requestUpdateProposal() = sendPreset(
-        "USULAN UPDATE KRUM (bukan rilis): audit Krum versi terpasang owner " +
-        "(v$currentVersionName) — UI/UX, bug, dan peluang perbaikan. " +
-        "Kamu ketua: delegasikan pengecekan ke jcode/opencode bila cocok, " +
-        "lalu laporkan usulan update terprioritas (apa, kenapa, risiko, " +
-        "perkiraan versi berikutnya). JANGAN push rilis/tag/merge apa pun " +
-        "sebelum owner approve di app Krum."
-    )
-
-    /** Owner approve di app: ketua siapkan branch/PR/release DRAFT saja. */
-    fun approveUpdateRelease() = sendPreset(
-        "OWNER APPROVE UPDATE KRUM: owner menyetujui usulan update terakhir " +
-        "disiapkan. Kerjakan + verifikasi (CI harus hijau), siapkan branch/PR " +
-        "dan release DRAFT. Publikasi rilis final + install TETAP keputusan " +
-        "owner lewat updater in-app — jangan publish rilis publik tanpa " +
-        "konfirmasi owner berikutnya. Laporkan versi, commit, CI, dan link draft."
-    )
+    // Usulan/approve update v1.8.0 lewat gateway /proposals
+    // (requestProposal/approveProposal/rejectProposal di atas),
+    // bukan lagi preset chat: status + hasil terstruktur di app.
 
     /** Jalanin antrean berikutnya begitu agent bebas (dipanggil UI). */
     fun maybeSendQueued() {
         if (running || queue.isEmpty()) return
-        val (m, p) = queue.removeAt(0)
-        mode = m
-        draft = p
+        val q = queue.removeAt(0)
+        mode = q.mode
+        draft = q.prompt
+        pendingImage = q.image
         send()
     }
 
     /** Ulangi perintah task lama (mode sama); antre kalau lagi kerja. */
     fun retryTask(t: TaskItem) {
         val m = Mode.entries.firstOrNull { it.label == t.mode } ?: Mode.TEAM
-        if (running) { queue.add(m to t.prompt); return }
+        if (running) { queue.add(QueuedCmd(m, t.prompt)); return }
         mode = m
         draft = t.prompt
         send()
@@ -909,11 +1123,17 @@ class AppState(private val context: Context) {
     }
 
     /** Perintah asli via krum-gateway: semua mode (tim/Muse/jcode/opencode). */
-    private fun sendGateway(prompt: String) {
-        draft = ""
+    private fun sendGateway(prompt: String, image: PendingImage? = null) {
+        draft = ""; pendingImage = null; attachNote = ""
+        val shownPrompt = when {
+            image == null -> prompt
+            prompt.isBlank() -> "📷 Foto"
+            else -> "📷 $prompt"
+        }
         val task = TaskItem(
-            System.currentTimeMillis(), prompt, mode.label,
+            System.currentTimeMillis(), shownPrompt, mode.label,
             "jalan (asli)", System.currentTimeMillis(), real = true,
+            hasImage = image != null, imageThumb = image?.thumb,
         )
         tasks.add(0, task)
         running = true
@@ -934,8 +1154,9 @@ class AppState(private val context: Context) {
                         models = mapOf(
                             "jcode" to jcodeModel, "opencode" to opencodeModel,
                         ).filterValues { it.isNotBlank() },
+                        image = image?.image,
                     )
-                    Mode.CLAUDE -> client.createTask(modeKey, prompt)
+                    Mode.CLAUDE -> client.createTask(modeKey, prompt, image = image?.image)
                 }
                 task.sessionId = gw.id
                 main.post { gwState = "terhubung" }
@@ -1085,6 +1306,7 @@ class AppState(private val context: Context) {
                 o.put("id", t.id); o.put("prompt", t.prompt); o.put("mode", t.mode)
                 o.put("status", t.status); o.put("createdAt", t.createdAt)
                 o.put("real", t.real); o.put("sessionId", t.sessionId ?: "")
+                o.put("hasImage", t.hasImage)
                 val steps = JSONArray()
                 for (s in t.steps) {
                     val so = JSONObject()
@@ -1110,6 +1332,7 @@ class AppState(private val context: Context) {
                     o.optString("status", "selesai (demo)"), o.optLong("createdAt"),
                     real = o.optBoolean("real", false),
                     sessionId = o.optString("sessionId").takeIf { it.isNotBlank() },
+                    hasImage = o.optBoolean("hasImage", false),
                 )
                 val steps = o.optJSONArray("steps")
                 if (steps != null) {
@@ -1826,7 +2049,7 @@ fun PlanQueueCard(state: AppState) {
             if (state.queue.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text("Antrean perintah", color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                state.queue.forEachIndexed { i, (qm, qp) ->
+                state.queue.forEachIndexed { i, qcmd -> val qm = qcmd.mode; val qp = qcmd.prompt
                     Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
                         Icon(painterResource(R.drawable.ic_clock), null, tint = Amber,
                             modifier = Modifier.size(13.dp).padding(top = 1.dp))
@@ -2049,6 +2272,11 @@ fun TaskScreen(state: AppState) {
     var copiedKey by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var composerFocused by remember { mutableStateOf(false) }
+    // Photo picker sistem: tanpa izin galeri luas, app hanya
+    // menerima URI foto yang dipilih owner.
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) state.attachImage(uri) }
     var tick by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.running) {
         while (state.running) { tick = System.currentTimeMillis(); delay(1000) }
@@ -2371,14 +2599,16 @@ fun TaskScreen(state: AppState) {
                     )) { SuggestionChip(sug) { state.draft = sug } }
                 }
             }
-            state.queue.forEachIndexed { qi, (qm, qp) ->
+            state.queue.forEachIndexed { qi, qcmd ->
+                val qm = qcmd.mode; val qp = qcmd.prompt
                 Surface(
                     color = Amber.copy(alpha = 0.10f), shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, Amber.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                         .clickable {
-                            if (state.draft.isBlank()) {
-                                state.mode = qm; state.draft = qp; state.queue.removeAt(qi)
+                            if (state.draft.isBlank() && state.pendingImage == null) {
+                                state.mode = qm; state.draft = qp
+                                state.pendingImage = qcmd.image; state.queue.removeAt(qi)
                             }
                         },
                 ) {
@@ -2386,7 +2616,7 @@ fun TaskScreen(state: AppState) {
                         Icon(painterResource(R.drawable.ic_clock), null, tint = Amber, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "Antre ${qi + 1} · ke ${modeShort(qm)}: $qp", color = Amber, fontSize = 11.sp,
+                            "Antre ${qi + 1} · ke ${modeShort(qm)}: ${if (qcmd.image != null) "📷 " else ""}${qp.ifBlank { "Foto" }}", color = Amber, fontSize = 11.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         )
                         Icon(
@@ -2395,6 +2625,44 @@ fun TaskScreen(state: AppState) {
                         )
                     }
                 }
+            }
+            // Preview foto terlampir + batal (attachment).
+            val pending = state.pendingImage
+            if (state.attachPreparing) {
+                Text("Menyiapkan foto…", color = Muted, fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 6.dp))
+            } else if (pending != null) {
+                Surface(
+                    color = Surface2, shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, EmberLight.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                ) {
+                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            bitmap = pending.thumb.asImageBitmap(),
+                            contentDescription = "Foto terlampir, siap kirim",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Foto siap kirim", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(pending.label + " · ke Tim/Muse", color = Muted, fontSize = 11.sp)
+                        }
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(Surface3)
+                                .clickable { state.clearPendingImage() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(painterResource(R.drawable.ic_close), "Batalkan foto terlampir",
+                                tint = Muted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+            if (state.attachNote.isNotBlank()) {
+                Text(state.attachNote, color = Amber, fontSize = 11.sp, lineHeight = 14.sp,
+                    modifier = Modifier.padding(bottom = 6.dp))
             }
             Surface(
                 color = Surface2, shape = RoundedCornerShape(26.dp),
@@ -2416,6 +2684,7 @@ fun TaskScreen(state: AppState) {
                                 if (state.draft.isEmpty()) {
                                     Text(
                                         when {
+                                            state.pendingImage != null -> "Tambah caption (opsional)…"
                                             state.running -> "Antrekan perintah berikutnya…"
                                             state.mode == Mode.TEAM -> "Perintah buat tim…"
                                             else -> "Perintah buat ${member.name}…"
@@ -2466,7 +2735,26 @@ fun TaskScreen(state: AppState) {
                             }
                             Spacer(Modifier.width(8.dp))
                         }
-                        val canSend = state.draft.isNotBlank() && state.draft.length <= 3000
+                        // Tombol lampiran foto: photo picker sistem.
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape)
+                                .background(if (state.pendingImage != null) Ember.copy(alpha = 0.25f) else Surface3)
+                                .clickable {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_image), "Lampirkan foto",
+                                tint = if (state.pendingImage != null) EmberLight else Muted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        val canSend = (state.draft.isNotBlank() || state.pendingImage != null) &&
+                            state.draft.length <= 3000 && !state.attachPreparing
                         Box(
                             Modifier.size(40.dp).clip(CircleShape)
                                 .background(if (canSend) Ember else Surface3)
@@ -2494,11 +2782,23 @@ private fun UserBubble(t: TaskItem) {
             Surface(
                 color = Ember, shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
             ) {
-                Text(
-                    t.prompt, color = OnEmber, fontSize = 14.sp, lineHeight = 19.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    if (t.imageThumb != null) {
+                        Image(
+                            bitmap = t.imageThumb.asImageBitmap(),
+                            contentDescription = "Foto yang dikirim",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text(
+                        t.prompt, color = OnEmber, fontSize = 14.sp, lineHeight = 19.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
             }
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3486,7 +3786,6 @@ fun PairingScreen(state: AppState) {
 @Composable
 fun UpdateCard(state: AppState) {
     val release = state.updRelease
-    var confirmApprove by remember { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = Surface1),
         border = BorderStroke(
@@ -3621,59 +3920,230 @@ fun UpdateCard(state: AppState) {
             Spacer(Modifier.height(12.dp))
             HorizontalDivider(color = Border)
             Spacer(Modifier.height(12.dp))
-            Text("Update oleh tim agent (aman)", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
+            ProposalSection(state)
+        }
+    }
+}
+
+// ------------------------------------------------- Usulan Update tim (v1.8.0)
+
+/**
+ * Kartu Usulan Update: tim (Muse ketua + jcode/opencode) mengajukan
+ * usulan terstruktur lewat gateway; owner Approve/Reject di sini;
+ * approve menjalankan tugas gateway nyata, progress + hasil draft
+ * tampil di kartu ini. Tidak ada rilis publik otomatis dari sini.
+ */
+@Composable
+fun ProposalSection(state: AppState) {
+    var confirmApproveId by remember { mutableStateOf<String?>(null) }
+    var expandedId by remember { mutableStateOf<String?>(null) }
+    // Muat saat kartu tampil + polling selama ada audit/pengerjaan jalan.
+    LaunchedEffect(state.gwState) { if (state.gatewayHasToken) state.loadProposals() }
+    val active = state.proposals.any { it.status == "auditing" || it.status == "working" }
+    LaunchedEffect(active, state.proposals.size) {
+        while (active) { delay(5000); state.loadProposals() }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_spark), null, tint = EmberLight, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Usulan Update tim", color = Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        val pendingCount = state.proposals.count { it.status == "pending" }
+        if (pendingCount > 0) Chip("$pendingCount MENUNGGU KEPUTUSANMU", Amber)
+    }
+    Spacer(Modifier.height(4.dp))
+    Text(
+        "Tim boleh mengembangkan Krum sendiri, tapi tidak bisa merilis sendiri. " +
+            "Alurnya: 1) tim audit + usulkan (judul/alasan/rencana/risiko) \u2192 muncul di sini, " +
+            "2) kamu Approve/Reject, 3) approve = Muse ketua kerjakan (delegasi jcode/opencode), " +
+            "progress tampil di sini, hasil draft (diff/CI/versi) balik buat kamu nilai. " +
+            "Rilis publik + install tetap keputusanmu lewat updater di atas — tidak ada tag/merge/rilis otomatis.",
+        color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+    )
+    Spacer(Modifier.height(10.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = { state.requestProposal() },
+            enabled = state.gwState == "terhubung" && !state.proposalsBusy && !active,
+            colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
+            modifier = Modifier.weight(1f),
+        ) {
             Text(
-                "Tim boleh mengaudit + mengusulkan update Krum, tapi tidak bisa merilis sendiri. " +
-                    "Alurnya: 1) minta usulan \u2192 tim lapor di Tugas, 2) kamu approve di sini \u2192 " +
-                    "Muse siapkan branch/PR + release draft (CI hijau), 3) rilis final + install tetap kamu yang putuskan lewat updater di atas.",
-                color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+                when {
+                    state.proposals.any { it.status == "auditing" } -> "Tim lagi audit…"
+                    state.proposals.any { it.status == "working" } -> "Tim lagi kerja…"
+                    else -> "Minta usulan update"
+                },
+                fontSize = 12.sp, fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { state.requestUpdateProposal() },
-                    enabled = state.gwState == "terhubung",
-                    colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
-                    modifier = Modifier.weight(1f),
-                ) { Text("Minta usulan update", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                OutlinedButton(
-                    onClick = { confirmApprove = true },
-                    enabled = state.gwState == "terhubung",
-                    border = BorderStroke(1.dp, Green),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
-                    modifier = Modifier.weight(1f),
-                ) { Text("Approve & siapkan", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-            }
-            if (state.gwState != "terhubung") {
-                Spacer(Modifier.height(6.dp))
-                Text("Hubungkan gateway dulu (kode pairing di atas) buat minta usulan ke tim.", color = Amber, fontSize = 11.sp)
-            }
-            if (confirmApprove) {
-                Dialog(onDismissRequest = { confirmApprove = false }) {
-                    Surface(color = Surface1, shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Border)) {
-                        Column(Modifier.padding(18.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(painterResource(R.drawable.ic_shield), null, tint = EmberLight, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Approve update disiapkan?", color = Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                "Muse (ketua) akan mengerjakan usulan update terakhir, verifikasi CI, lalu menyiapkan branch/PR + release DRAFT. " +
-                                    "Tidak ada rilis publik yang terbit dari tombol ini — publikasi + install tetap keputusanmu.",
-                                color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            ConfirmationActions(
-                                approveLabel = "Approve", denyLabel = "Batal",
-                                onApprove = { confirmApprove = false; state.approveUpdateRelease() },
-                                onDeny = { confirmApprove = false },
-                            )
-                        }
+        }
+        OutlinedButton(
+            onClick = { state.loadProposals() },
+            enabled = state.gatewayHasToken && !state.proposalsBusy,
+            border = BorderStroke(1.dp, Accent),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+        ) { Text("Muat ulang", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+    }
+    if (state.gwState != "terhubung") {
+        Spacer(Modifier.height(6.dp))
+        Text("Hubungkan gateway dulu (kode pairing di atas) buat minta usulan ke tim.", color = Amber, fontSize = 11.sp)
+    }
+    if (state.proposalsError.isNotBlank()) {
+        Spacer(Modifier.height(6.dp))
+        Text(state.proposalsError, color = Red, fontSize = 11.sp, lineHeight = 14.sp)
+    }
+    if (state.proposalsLoaded && state.proposals.isEmpty() && state.proposalsError.isBlank()) {
+        Spacer(Modifier.height(8.dp))
+        Text("Belum ada usulan. Tap \u201cMinta usulan update\u201d — tim audit Krum lalu usulannya muncul di sini buat kamu putuskan.",
+            color = Faint, fontSize = 11.sp, lineHeight = 14.sp)
+    }
+    for (pr in state.proposals.take(10)) {
+        Spacer(Modifier.height(10.dp))
+        ProposalCard(
+            pr = pr,
+            expanded = expandedId == pr.id || pr.status == "pending",
+            busy = state.proposalsBusy,
+            onToggle = { expandedId = if (expandedId == pr.id) null else pr.id },
+            onApprove = { confirmApproveId = pr.id },
+            onReject = { state.rejectProposal(pr.id) },
+            onOpenTask = { tid -> state.openGwSession(tid) },
+        )
+    }
+    val approveTarget = state.proposals.firstOrNull { it.id == confirmApproveId }
+    if (approveTarget != null) {
+        Dialog(onDismissRequest = { confirmApproveId = null }) {
+            Surface(color = Surface1, shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Border)) {
+                Column(Modifier.padding(18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_shield), null, tint = EmberLight, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Approve usulan ini?", color = Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(approveTarget.title, color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 17.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Muse (ketua) akan mengerjakannya sekarang (delegasi jcode/opencode bila cocok), " +
+                            "verifikasi CI, lalu menyiapkan branch/PR + release DRAFT. Progress + hasilnya " +
+                            "tampil di kartu ini. Tidak ada rilis publik/tag/merge main otomatis — " +
+                            "publikasi + install tetap keputusanmu berikutnya.",
+                        color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    ConfirmationActions(
+                        approveLabel = "Approve & kerjakan", denyLabel = "Batal",
+                        onApprove = { val id = approveTarget.id; confirmApproveId = null; state.approveProposal(id) },
+                        onDeny = { confirmApproveId = null },
+                    )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ProposalCard(
+    pr: GwProposal, expanded: Boolean, busy: Boolean,
+    onToggle: () -> Unit, onApprove: () -> Unit, onReject: () -> Unit,
+    onOpenTask: (String) -> Unit,
+) {
+    val (statusLabel, statusColor) = when (pr.status) {
+        "auditing" -> "TIM AUDIT…" to Amber
+        "pending" -> "MENUNGGU KEPUTUSANMU" to Amber
+        "working" -> "TIM KERJA…" to Amber
+        "done" -> "DRAFT SIAP DINILAI" to Green
+        "rejected" -> "DITOLAK" to Red
+        "failed" -> "GAGAL" to Red
+        else -> pr.status.uppercase() to Muted
+    }
+    Surface(
+        color = Surface2, shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(pr.title, color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    lineHeight = 17.sp, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                Chip(statusLabel, statusColor)
+            }
+            Text(
+                (if (pr.source == "owner-request") "dari permintaanmu" else "usulan tim") +
+                    " · " + SimpleDateFormat("d MMM HH:mm", Locale("id", "ID")).format(Date(pr.createdAt)),
+                color = Faint, fontSize = 10.sp,
+            )
+            if (expanded) {
+                if (pr.reason.isNotBlank()) ProposalField("Alasan", pr.reason)
+                if (pr.plan.isNotBlank()) ProposalField("Rencana", pr.plan)
+                if (pr.risk.isNotBlank()) ProposalField("Risiko", pr.risk)
+            } else if (pr.reason.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(pr.reason, color = Muted, fontSize = 11.sp, lineHeight = 14.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (pr.status == "auditing" || pr.status == "working") {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(color = Amber, trackColor = Surface3, modifier = Modifier.fillMaxWidth())
+                for (step in pr.progress.takeLast(3)) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("· ${step.who}: ${step.text}", color = Muted, fontSize = 11.sp, lineHeight = 14.sp,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (pr.status == "done" && !pr.result.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text("Hasil tim (draft — belum rilis, nilai dulu):", color = Green,
+                    fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(Surface1, RoundedCornerShape(10.dp)).padding(10.dp),
+                ) {
+                    Text(pr.result, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                }
+            }
+            if (!pr.error.isNullOrBlank() && pr.status != "done") {
+                Spacer(Modifier.height(6.dp))
+                Text(pr.error, color = if (pr.status == "rejected") Muted else Red,
+                    fontSize = 11.sp, lineHeight = 14.sp)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (pr.status == "pending") {
+                    Button(
+                        onClick = onApprove, enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Approve", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = onReject, enabled = !busy,
+                        border = BorderStroke(1.dp, Red),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Reject", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
+                val taskId = pr.taskId ?: pr.auditTaskId
+                if (!taskId.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = { onOpenTask(taskId) },
+                        border = BorderStroke(1.dp, Accent),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                    ) { Text("Lihat di Tugas", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (expanded) "Tutup" else "Detail", color = EmberLight, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onToggle() }.padding(4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProposalField(label: String, value: String) {
+    Spacer(Modifier.height(6.dp))
+    Text(label, color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    Text(value, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
 }
