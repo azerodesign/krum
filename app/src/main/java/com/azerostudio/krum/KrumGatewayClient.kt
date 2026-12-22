@@ -23,13 +23,34 @@ import javax.net.ssl.SSLException
  * - POST /task {mode,prompt,model?,models?} -> 202 tugas {id,status,steps,...}
  * - GET  /task/{id}       -> tugas + langkah streaming (polling)
  * - GET  /sessions        -> riwayat tugas gateway per lane
+ * - GET  /team            -> memori bersama + presence + handoff (v1.6.0)
+ * - GET  /thread          -> satu utas kronologis semua lane (v1.6.0)
+ * - POST /handoff         -> Muse delegasikan subtugas, hasil diverifikasi
  * - POST /pair {code}     -> {token} tukar kode sekali pakai
  * Auth: Authorization: Bearer <token permanen> (didapat otomatis via POST /pair {code} kode 6 angka sekali pakai). Token tidak pernah
  * di-log / masuk pesan error. Semua method blocking (background thread).
  */
 class GatewayException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-data class GwLane(val state: String, val detail: String)
+data class GwLane(
+    val state: String, val detail: String,
+    val currentTask: String = "", val lastResult: String = "",
+)
+data class GwHandoff(
+    val id: String, val from: String, val to: String, val prompt: String,
+    val status: String, val childTaskId: String, val verdict: String = "",
+    val result: String = "", val updatedAt: Long = 0,
+)
+data class GwTeam(
+    val decisions: List<String>, val files: List<String>,
+    val handoffs: List<GwHandoff>, val recent: List<String>,
+)
+data class GwThreadMsg(
+    val id: String, val taskId: String, val lane: String, val kind: String,
+    val status: String, val text: String, val ts: Long,
+)
+/** Meta /status v1.6.0: versi gateway + bukti konteks Krum disuntik ke semua lane. */
+data class GwStatus(val lanes: Map<String, GwLane>, val version: String, val krumContext: Boolean, val sharedMemory: Boolean = false)
 data class GwStep(val who: String, val text: String, val ts: Long)
 data class GwTask(
     val id: String, val lane: String, val mode: String, val status: String,
@@ -147,16 +168,23 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
     }
 
     /** Bukti koneksi + token asli: status semua lane dari gateway. */
-    fun status(): Map<String, GwLane> {
-        val lanes = request("GET", "/status").optJSONObject("lanes")
+    fun status(): GwStatus {
+        val root = request("GET", "/status")
+        val lanes = root.optJSONObject("lanes")
             ?: throw GatewayException("Respons gateway tidak punya lanes.")
         val out = mutableMapOf<String, GwLane>()
         for (id in listOf("Muse", "jcode", "opencode")) {
             val o = lanes.optJSONObject(id) ?: continue
-            out[id] = GwLane(o.optString("state", "?"), o.optString("detail", ""))
+            val cur = o.optJSONObject("currentTask")
+            val last = o.optJSONObject("lastResult")
+            out[id] = GwLane(
+                o.optString("state", "?"), o.optString("detail", ""),
+                currentTask = cur?.optString("prompt") ?: "",
+                lastResult = if (last != null) last.optString("status") + ": " + last.optString("result") else "",
+            )
         }
         if (out.isEmpty()) throw GatewayException("Gateway tidak melaporkan lane apa pun.")
-        return out
+        return GwStatus(out, root.optString("version", ""), root.optBoolean("krumContext", false), root.optBoolean("sharedMemory", false))
     }
 
     /** Tukar kode pairing sekali pakai jadi token gateway. */
@@ -201,6 +229,62 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
     }
 
     fun task(id: String): GwTask = parseTask(request("GET", "/task/$id"))
+
+    /** Memori tim bersama + presence + handoff dari gateway (v1.6.0). */
+    fun team(): GwTeam {
+        val root = request("GET", "/team")
+        fun strs(key: String, field: String): List<String> {
+            val arr = root.optJSONArray(key) ?: return emptyList()
+            return (0 until arr.length()).mapNotNull {
+                val o = arr.optJSONObject(it) ?: return@mapNotNull null
+                val v = o.optString(field)
+                if (v.isBlank()) null else if (field == "text" && o.has("by")) "$v (${o.optString("by")})" else v
+            }
+        }
+        val handoffs = mutableListOf<GwHandoff>()
+        val ha = root.optJSONArray("handoffs")
+        if (ha != null) for (i in 0 until ha.length()) {
+            val o = ha.getJSONObject(i)
+            handoffs.add(GwHandoff(
+                o.optString("id"), o.optString("from"), o.optString("to"),
+                o.optString("prompt"), o.optString("status"),
+                o.optString("childTaskId"),
+                verdict = o.optString("verdict").takeIf { it != "null" } ?: "",
+                result = o.optString("result").takeIf { it != "null" } ?: "",
+                updatedAt = o.optLong("updatedAt"),
+            ))
+        }
+        val recent = mutableListOf<String>()
+        val ra = root.optJSONArray("recentTasks")
+        if (ra != null) for (i in 0 until ra.length()) {
+            val o = ra.getJSONObject(i)
+            recent.add("[${o.optString("lane")}/${o.optString("status")}] ${o.optString("prompt")}" +
+                o.optString("result").takeIf { it.isNotBlank() && it != "null" }?.let { " -> $it" }.orEmpty())
+        }
+        return GwTeam(strs("decisions", "text"), strs("files", "path"), handoffs, recent)
+    }
+
+    /** Satu thread tim: semua lane + handoff, kronologis (v1.6.0). */
+    fun thread(): List<GwThreadMsg> {
+        val arr = request("GET", "/thread?limit=80").optJSONArray("messages") ?: return emptyList()
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            GwThreadMsg(o.optString("id"), o.optString("taskId"), o.optString("lane"),
+                o.optString("kind"), o.optString("status"), o.optString("text"), o.optLong("ts"))
+        }
+    }
+
+    /** Handoff asli: Muse delegasikan ke jcode/opencode, gateway
+     *  menyuntik memori bersama + memverifikasi hasil via Muse. */
+    fun handoff(to: String, prompt: String, model: String? = null): GwHandoff {
+        val body = JSONObject().put("from", "Muse").put("to", to).put("prompt", prompt).put("verify", true)
+        if (!model.isNullOrBlank()) body.put("model", model)
+        val o = request("POST", "/handoff", body).optJSONObject("handoff")
+            ?: throw GatewayException("Gateway tidak mengembalikan handoff.")
+        return GwHandoff(o.optString("id"), o.optString("from"), o.optString("to"),
+            o.optString("prompt"), o.optString("status"), o.optString("childTaskId"),
+            updatedAt = o.optLong("updatedAt"))
+    }
 
     fun sessions(): List<GwSession> {
         val arr = request("GET", "/sessions").optJSONArray("sessions") ?: return emptyList()
