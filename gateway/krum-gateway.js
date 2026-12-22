@@ -11,6 +11,13 @@
 //
 // Env: KRUM_TOKEN (wajib, >=32 char), KRUM_PORT (7643),
 // KRUM_BOT_DIR (~/muse2bot), KRUM_STATE (tasks.json di samping file ini).
+//
+// Pairing (v1.3.0): owner TIDAK menempel token permanen di HP.
+// `node krum-gateway.js pair-code [menit]` membuat kode 6 angka sekali
+// pakai (hash sha256 di pair.json chmod 600, expiry default 10 menit,
+// maks 5 percobaan salah lalu kode hangus). App menukar kode via
+// POST /pair {code} -> {token}; token disimpan terenkripsi di HP.
+// Kode baru membatalkan kode lama. Rate limit /pair 10/menit/IP.
 'use strict'
 const http = require('http')
 const fs = require('fs')
@@ -22,6 +29,15 @@ const PORT = Number(process.env.KRUM_PORT) || 7643
 const TOKEN = process.env.KRUM_TOKEN || ''
 const BOT_DIR = process.env.KRUM_BOT_DIR || path.join(os.homedir(), 'muse2bot')
 const STATE_FILE = process.env.KRUM_STATE || path.join(__dirname, 'tasks.json')
+if (process.argv[2] === 'pair-code') {
+  const mins = Math.min(60, Math.max(1, Number(process.argv[3]) || 10))
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0')
+  const rec = { hash: crypto.createHash('sha256').update(code).digest('hex'), exp: Date.now() + mins * 60_000, attempts: 0 }
+  fs.writeFileSync(path.join(__dirname, 'pair.json'), JSON.stringify(rec), { mode: 0o600 })
+  console.log(code)
+  console.error(`kode pairing Krum berlaku ${mins} menit, sekali pakai`)
+  process.exit(0)
+}
 if (TOKEN.length < 32) { console.error('KRUM_TOKEN wajib >=32 char'); process.exit(1) }
 
 const F = {
@@ -208,7 +224,30 @@ const server = http.createServer((req, res) => {
   const route = url.pathname.replace(/^\/krum(?=\/|$)/, '') || '/'
   if (rateLimited(ip, 'all', 120)) return send(res, 429, { error: 'rate limit' })
   if (route === '/health' && req.method === 'GET') {
-    return send(res, 200, { ok: true, service: 'krum-gateway', version: '1.2.0', pipeAlive: pipeAlive() })
+    return send(res, 200, { ok: true, service: 'krum-gateway', version: '1.3.0', pipeAlive: pipeAlive() })
+  }
+  if (route === '/pair' && req.method === 'POST') {
+    if (rateLimited(ip, 'pair', 10)) return send(res, 429, { error: 'terlalu banyak percobaan pairing' })
+    let body = ''
+    req.on('data', (d) => { body += d; if (body.length > 4096) req.destroy() })
+    req.on('end', () => {
+      let o; try { o = JSON.parse(body) } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      const code = String(o.code || '').replace(/\D/g, '')
+      const pairFile = path.join(__dirname, 'pair.json')
+      let rec; try { rec = JSON.parse(fs.readFileSync(pairFile, 'utf8')) } catch { return send(res, 403, { error: 'tidak ada kode pairing aktif, minta kode baru' }) }
+      if (Date.now() > rec.exp) { try { fs.unlinkSync(pairFile) } catch {} return send(res, 403, { error: 'kode pairing kedaluwarsa, minta kode baru' }) }
+      rec.attempts = (rec.attempts || 0) + 1
+      const hash = crypto.createHash('sha256').update(code).digest('hex')
+      const ok = code.length === 6 && crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(rec.hash))
+      if (!ok) {
+        if (rec.attempts >= 5) { try { fs.unlinkSync(pairFile) } catch {} return send(res, 403, { error: 'kode salah 5x, kode dibatalkan, minta kode baru' }) }
+        fs.writeFileSync(pairFile, JSON.stringify(rec), { mode: 0o600 })
+        return send(res, 403, { error: 'kode pairing salah' })
+      }
+      try { fs.unlinkSync(pairFile) } catch {}
+      send(res, 200, { ok: true, token: TOKEN })
+    })
+    return
   }
   if (!authed(req)) return send(res, 401, { error: 'token salah / belum pairing' })
   if (route === '/status' && req.method === 'GET') {
