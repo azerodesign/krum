@@ -12,8 +12,25 @@ android {
         applicationId = "com.azerostudio.krum"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
+    }
+
+    signingConfigs {
+        create("stable") {
+            // Tanda tangan STABIL mulai v1.5.0 (pola Kadan): keystore
+            // dari GitHub Secrets di CI / env yang sama di build lokal,
+            // supaya update in-app tidak bentrok tanda tangan.
+            // Rilis <= v1.4.0 cert-nya beda-beda tiap build; jangan
+            // ulangi. Tanpa env, fallback debug biasa (compile-check).
+            val ksPath = System.getenv("KRUM_KEYSTORE_PATH")
+            if (ksPath != null) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("KRUM_KEYSTORE_PASSWORD")
+                keyAlias = "krum"
+                keyPassword = System.getenv("KRUM_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -23,9 +40,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (System.getenv("KRUM_KEYSTORE_PATH") != null) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
         debug {
             isMinifyEnabled = false
+            if (System.getenv("KRUM_KEYSTORE_PATH") != null) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
     }
 
