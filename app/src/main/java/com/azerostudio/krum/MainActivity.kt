@@ -77,18 +77,16 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Krum v1.1.0 — app Android buat ngendaliin tim AI barengan:
+ * Krum v1.2.0 — app Android buat ngendaliin tim AI barengan:
  * Muse ketua tim (mecah tugas + verifikasi), jcode & opencode anggota
  * yang ngerjain. User kasih perintah, tim yang jalan.
  *
- * v1.1.0: lane opencode TERHUBUNG ASLI via HTTP API `opencode serve`
- * (health/sesi/prompt_async/pesan/diff/permission — lihat
- * OpencodeClient.kt, terverifikasi melawan server asli). Mode Tugas
- * "opencode" mengirim perintah beneran dan menampilkan hasil server.
- * Lane Muse (bridge antrean) dan jcode (gateway WebSocket) BELUM
- * TERHUBUNG: mode Tim/Muse/jcode masih simulasi lokal berlabel DEMO.
- * Token pairing tersimpan terenkripsi (TokenStore, Android Keystore)
- * dan tidak pernah ditampilkan ulang / di-log.
+ * v1.2.0: SEMUA lane TERHUBUNG ASLI via krum-gateway (satu pintu HTTPS
+ * token-gated di VPS bot — lihat KrumGatewayClient.kt + gateway/):
+ * Muse via antrean watcher, jcode & opencode via bridge VM ke VPS
+ * agent. Semua mode asli kalau gateway ter-pairing. Tanpa pairing
+ * gateway: mode opencode direct (v1.1.0) tetap bisa, mode lain DEMO.
+ * Token tersimpan terenkripsi (TokenStore), tidak ditampilkan ulang.
  */
 
 private val Bg = Color(0xFF090909)
@@ -188,6 +186,15 @@ class AppState(private val context: Context) {
     var opencodeHasToken by mutableStateOf(TokenStore.has(context, "opencode"))
     var pairingSaved by mutableStateOf(false)
 
+    // --- gateway Krum (v1.2.0): satu pairing buat semua lane ---
+    var gatewayAddr by mutableStateOf(prefs.getString("gateway_addr", "https://supermuse.kisora.tech/krum") ?: "")
+    var gatewayToken by mutableStateOf("")
+    var gatewayHasToken by mutableStateOf(TokenStore.has(context, "gateway"))
+    var gwState by mutableStateOf(if (gatewayHasToken) "cek" else "belum")
+    var gwError by mutableStateOf("")
+    val gwLanes = mutableStateListOf<GwLane?>(null, null, null)
+    val gwSessions = mutableStateListOf<GwSession>()
+
     // --- lane opencode asli (status dari respons server, bukan tebakan) ---
     // "belum" (belum pairing) | "cek" | "terhubung" | "gagal"
     var ocState by mutableStateOf(if (opencodeAddr.isBlank()) "belum" else "cek")
@@ -210,7 +217,35 @@ class AppState(private val context: Context) {
     init {
         loadTasks()
         seedSessions()
+        if (gatewayHasToken) checkGateway()
         if (opencodeAddr.isNotBlank()) checkOpencode()
+    }
+
+    private fun gwClient(): KrumGatewayClient =
+        KrumGatewayClient(gatewayAddr, TokenStore.read(context, "gateway"))
+
+    /** Tes koneksi asli ke gateway: GET /status dengan token pairing. */
+    fun checkGateway() {
+        if (!gatewayHasToken) { gwState = "belum"; return }
+        gwState = "cek"; gwError = ""
+        bg {
+            try {
+                val lanes = gwClient().status()
+                val sess = try { gwClient().sessions() } catch (_: Exception) { emptyList() }
+                main.post {
+                    gwState = "terhubung"
+                    listOf("Muse", "jcode", "opencode").forEachIndexed { i, id ->
+                        gwLanes[i] = lanes[id]
+                        memberStatus[i] = when (lanes[id]?.state) {
+                            "ready" -> "siap"; "working" -> "kerja"; else -> "offline"
+                        }
+                    }
+                    gwSessions.clear(); gwSessions.addAll(sess)
+                }
+            } catch (e: Exception) {
+                main.post { gwState = "gagal"; gwError = e.message ?: "gagal terhubung gateway" }
+            }
+        }
     }
 
     private fun ocClient(): OpencodeClient =
@@ -313,6 +348,9 @@ class AppState(private val context: Context) {
     }
 
     fun savePairing() {
+        prefs.edit().putString("gateway_addr", gatewayAddr.trim()).apply()
+        if (gatewayToken.isNotBlank()) { TokenStore.write(context, "gateway", gatewayToken.trim()); gatewayHasToken = true }
+        gatewayToken = ""
         prefs.edit()
             .putString("claude_addr", claudeAddr.trim())
             .putString("jcode_addr", jcodeAddr.trim())
@@ -324,6 +362,7 @@ class AppState(private val context: Context) {
         // kosongkan field token setelah simpan — tidak ditampilkan ulang
         claudeToken = ""; jcodeToken = ""; opencodeToken = ""
         pairingSaved = true
+        if (gatewayHasToken) checkGateway()
         // Langsung buktikan koneksi opencode dari respons server.
         if (opencodeAddr.isNotBlank()) checkOpencode() else ocState = "belum"
     }
@@ -331,6 +370,7 @@ class AppState(private val context: Context) {
     fun clearToken(lane: String) {
         TokenStore.clear(context, lane)
         when (lane) {
+            "gateway" -> { gatewayHasToken = false; gatewayToken = ""; gwState = "belum" }
             "claude" -> { claudeHasToken = false; claudeToken = "" }
             "jcode" -> { jcodeHasToken = false; jcodeToken = "" }
             else -> { opencodeHasToken = false; opencodeToken = "" }
@@ -352,6 +392,7 @@ class AppState(private val context: Context) {
     fun send() {
         val prompt = draft.trim()
         if (prompt.isEmpty() || running) return
+        if (gatewayHasToken) { sendGateway(prompt); return }
         if (mode == Mode.OPENCODE) { sendOpencode(prompt); return }
         draft = ""
         running = true
@@ -445,6 +486,66 @@ class AppState(private val context: Context) {
                     memberStatus[2] = "offline"
                     running = false
                     saveTasks()
+                }
+            }
+        }
+        saveTasks()
+    }
+
+    /** Perintah asli via krum-gateway: semua mode (tim/Muse/jcode/opencode). */
+    private fun sendGateway(prompt: String) {
+        draft = ""
+        val task = TaskItem(
+            System.currentTimeMillis(), prompt, mode.label,
+            "jalan (asli)", System.currentTimeMillis(), real = true,
+        )
+        tasks.add(0, task)
+        running = true
+        val memberIdx = when (mode) { Mode.JCODE -> 1; Mode.OPENCODE -> 2; else -> 0 }
+        memberStatus[memberIdx] = "kerja"
+        val modeKey = when (mode) {
+            Mode.TEAM -> "team"; Mode.CLAUDE -> "Muse"
+            Mode.JCODE -> "jcode"; Mode.OPENCODE -> "opencode"
+        }
+        bg {
+            try {
+                val client = gwClient()
+                var gw = client.createTask(modeKey, prompt)
+                task.sessionId = gw.id
+                main.post { gwState = "terhubung" }
+                var rounds = 0
+                while (gw.status == "running" || gw.status == "queued") {
+                    if (++rounds > 320) break
+                    Thread.sleep(3000)
+                    gw = client.task(gw.id)
+                    val snap = gw
+                    main.post {
+                        task.steps.clear()
+                        for (st in snap.steps) {
+                            val who = when (st.who) {
+                                "Muse" -> "Muse"; "jcode" -> "jcode"
+                                "opencode" -> "opencode"; else -> st.who
+                            }
+                            task.steps.add(Step(who, st.text, now()))
+                        }
+                    }
+                }
+                val fin = gw
+                main.post {
+                    task.status = when (fin.status) {
+                        "done" -> "selesai (asli)"
+                        "failed" -> "gagal (asli)"
+                        else -> "masih jalan di gateway"
+                    }
+                    memberStatus[memberIdx] = "siap"; running = false; saveTasks()
+                }
+                checkGateway()
+            } catch (e: Exception) {
+                main.post {
+                    gwState = "gagal"; gwError = e.message ?: "gagal"
+                    task.status = "gagal (asli)"
+                    task.steps.add(Step(MEMBERS[memberIdx].name, "Gagal: " + e.message, now()))
+                    memberStatus[memberIdx] = "offline"; running = false; saveTasks()
                 }
             }
         }
@@ -621,7 +722,7 @@ fun KrumApp(state: AppState) {
                 Text("Krum", color = Fg, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                 Text("Kumi memimpin, kru mengerjakan.", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
-                Chip("v1.1.0 · opencode ASLI · lane lain DEMO", Amber)
+                Chip("v1.2.0 · Muse + jcode + opencode via gateway", Amber)
             }
         }
         return
@@ -728,7 +829,7 @@ fun TeamScreen(state: AppState) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Krum", color = Fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
-                        Chip("v1.1.0", Amber)
+                        Chip("v1.2.0", Amber)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -738,22 +839,22 @@ fun TeamScreen(state: AppState) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Chip(
-                            when (state.ocState) {
-                                "terhubung" -> "opencode TERHUBUNG v${state.ocVersion}"
-                                "cek" -> "opencode: ngecek…"
-                                "gagal" -> "opencode GAGAL"
-                                else -> "opencode BELUM PAIRING"
+                            when (state.gwState) {
+                                "terhubung" -> "GATEWAY TERHUBUNG · 3 lane asli"
+                                "cek" -> "gateway: ngecek…"
+                                "gagal" -> "gateway GAGAL"
+                                else -> "gateway BELUM PAIRING"
                             },
-                            if (state.ocState == "terhubung") Green else Red,
+                            if (state.gwState == "terhubung") Green else Red,
                         )
-                        Chip("Muse+jcode DEMO", Amber)
+                        if (state.ocState == "terhubung") Chip("opencode direct v${state.ocVersion}", Green)
                         Chip(if (state.running) "kerja" else "idle", if (state.running) Amber else PurpleLight)
                     }
                 }
                 }
             }
         }
-        item { Spacer(Modifier.height(10.dp)); DemoBanner("Lane opencode asli via opencode serve (pairing di tab Pairing). Lane Muse & jcode masih DEMO / BELUM TERHUBUNG.") }
+        item { Spacer(Modifier.height(10.dp)); DemoBanner(when (state.gwState) { "terhubung" -> "Semua lane ASLI via krum-gateway: Muse ketua, jcode + opencode anggota."; "gagal" -> "Gateway gagal: " + state.gwError; "cek" -> "Ngecek koneksi gateway…"; else -> "Belum pairing gateway: isi token gateway di tab Pairing biar semua lane asli. Tanpa itu mode selain opencode direct masih DEMO." }) }
         item {
             Text(
                 "Anggota tim", color = Fg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -784,15 +885,14 @@ fun TeamScreen(state: AppState) {
                         }
                         Text(m.desc, color = Muted, fontSize = 11.sp, lineHeight = 14.sp)
                         Text(
-                            when (m.id) {
-                                "opencode" -> when (state.ocState) {
-                                    "terhubung" -> "TERHUBUNG ASLI ke opencode serve v${state.ocVersion}"
-                                    "cek" -> "Ngecek koneksi ke server…"
-                                    "gagal" -> "Gagal: ${state.ocError}"
-                                    else -> "Belum pairing — isi alamat + password server di tab Pairing"
-                                }
-                                "jcode" -> "BELUM TERHUBUNG — gateway WebSocket jcode belum dibangun"
-                                else -> "BELUM TERHUBUNG — bridge antrean Muse belum diekspos aman ke HP"
+                            when {
+                                state.gwState == "terhubung" ->
+                                    "TERHUBUNG ASLI via gateway · " + (state.gwLanes[i]?.detail ?: "")
+                                state.gwState == "cek" -> "Ngecek koneksi gateway…"
+                                state.gwState == "gagal" -> "Gateway gagal: " + state.gwError
+                                m.id == "opencode" && state.ocState == "terhubung" ->
+                                    "TERHUBUNG direct ke opencode serve v${state.ocVersion} (gateway belum pairing)"
+                                else -> "BELUM PAIRING gateway — isi token di tab Pairing"
                             },
                             color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
                         )
@@ -873,7 +973,14 @@ fun TaskCard(t: TaskItem) {
 fun TaskScreen(state: AppState) {
     Column(Modifier.fillMaxSize()) {
         Header("Tugas", "Kasih perintah, tim yang mecah + ngerjain + verifikasi")
-        if (state.mode == Mode.OPENCODE) {
+        if (state.gatewayHasToken) {
+            DemoBanner(when (state.gwState) {
+                "terhubung" -> "Mode ini ASLI via krum-gateway (Muse ketua, jcode + opencode anggota). Hasil di bawah dari agent beneran."
+                "gagal" -> "Gateway gagal: " + state.gwError
+                "cek" -> "Ngecek koneksi gateway…"
+                else -> "Gateway belum terhubung."
+            })
+        } else if (state.mode == Mode.OPENCODE) {
             DemoBanner(
                 when (state.ocState) {
                     "terhubung" -> "Mode opencode ASLI: perintah dikirim ke server opencode serve v${state.ocVersion}, hasil di bawah dari server."
@@ -883,7 +990,7 @@ fun TaskScreen(state: AppState) {
                 }
             )
         } else {
-            DemoBanner("Mode ini masih DEMO lokal (lane Muse & jcode BELUM TERHUBUNG). Mode opencode sudah asli.")
+            DemoBanner("Mode ini masih DEMO lokal. Pairing gateway di tab Pairing biar semua mode asli; mode opencode direct sudah asli.")
         }
         Spacer(Modifier.height(10.dp))
         Row(
@@ -972,7 +1079,7 @@ fun TaskScreen(state: AppState) {
                             Spacer(Modifier.width(6.dp))
                             Chip(t.status.uppercase(), if (t.status.startsWith("jalan")) Amber else Green)
                             Spacer(Modifier.width(6.dp))
-                            if (t.real) Chip("ASLI · opencode", Green) else Chip("DEMO", PurpleLight)
+                            if (t.real) Chip("ASLI", Green) else Chip("DEMO", PurpleLight)
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(t.prompt, color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 17.sp)
@@ -1020,10 +1127,48 @@ fun SessionsScreen(state: AppState) {
         item { Header("Sesi", "Sesi per lane — Muse, jcode, opencode") }
         item {
             DemoBanner(
-                if (state.ocState == "terhubung")
-                    "Sesi opencode di bawah ASLI dari server v${state.ocVersion}. Sesi Muse & jcode masih contoh demo."
-                else "Sesi opencode asli muncul setelah pairing + koneksi berhasil. Daftar di bawah contoh demo."
+                if (state.gwState == "terhubung")
+                    "Sesi gateway di bawah ASLI (riwayat tugas Muse/jcode/opencode). Contoh demo ada di bawahnya."
+                else if (state.ocState == "terhubung")
+                    "Sesi opencode di bawah ASLI dari server v${state.ocVersion}. Pairing gateway buat sesi semua lane."
+                else "Sesi asli muncul setelah pairing gateway. Daftar di bawah contoh demo."
             )
+        }
+        if (state.gwState == "terhubung") {
+            item {
+                Row(
+                    Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(painterResource(R.drawable.ic_team), null, tint = Green, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Gateway — semua lane (asli)", color = Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp)); Chip("${state.gwSessions.size} sesi", Green)
+                    Spacer(Modifier.weight(1f))
+                    Text("Muat ulang", color = Accent, fontSize = 11.sp,
+                        modifier = Modifier.clickable { state.checkGateway() }.padding(end = 16.dp))
+                }
+            }
+            if (state.gwSessions.isEmpty()) {
+                item { Text("Belum ada tugas gateway. Kirim perintah di tab Tugas.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp)) }
+            }
+            items(state.gwSessions) { gs ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Surface1),
+                    border = BorderStroke(1.dp, Border),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+                        .clickable { state.screen = Screen.TASK },
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(gs.title, color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(gs.lane + " · " + gs.id + " · " + SimpleDateFormat("dd MMM HH:mm", Locale("id", "ID")).format(Date(gs.updatedAt)),
+                                color = Faint, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
+                        Chip(gs.status.uppercase(), if (gs.status == "done") Green else if (gs.status == "failed") Red else Amber)
+                    }
+                }
+            }
         }
         if (state.ocState == "terhubung") {
             item {
@@ -1033,7 +1178,7 @@ fun SessionsScreen(state: AppState) {
                 ) {
                     Icon(painterResource(R.drawable.ic_terminal), null, tint = Green, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("opencode (asli)", color = Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("opencode direct (asli)", color = Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.width(6.dp))
                     Chip("${state.ocSessions.size} sesi", Green)
                     Spacer(Modifier.width(6.dp))
@@ -1083,7 +1228,7 @@ fun SessionsScreen(state: AppState) {
                     Spacer(Modifier.width(6.dp))
                     Chip("${laneSessions.size} sesi", m.color)
                     Spacer(Modifier.width(6.dp))
-                    if (m.id == "opencode" && state.ocState == "terhubung") Chip("contoh demo di bawah", Amber)
+                    if (state.gwState == "terhubung" || (m.id == "opencode" && state.ocState == "terhubung")) Chip("contoh demo di bawah", Amber)
                     else Chip("BELUM TERHUBUNG", Red)
                 }
             }
@@ -1144,7 +1289,7 @@ fun DiffScreen(state: AppState) {
         if (state.ocPermissions.isNotEmpty() || state.ocDiff.isNotEmpty()) {
             DemoBanner("Bagian opencode di bawah ASLI dari server. Approval izin dikirim beneran ke server (sekali / tolak).")
         } else {
-            DemoBanner("Belum ada diff/izin asli dari opencode. Diff contoh demo di bawah; approve/reject demo cuma catatan lokal.")
+            DemoBanner("Belum ada diff/izin asli dari opencode direct. Tugas via gateway hasilnya teks di tab Tugas (belum ada diff terstruktur/approve dari gateway). Diff contoh demo di bawah; approve/reject demo cuma catatan lokal.")
         }
         Spacer(Modifier.height(12.dp))
         // Izin asli yang menunggu keputusan (approval card beneran).
@@ -1337,8 +1482,48 @@ fun LaneField(label: String, value: String, placeholder: String, secret: Boolean
 fun PairingScreen(state: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Pairing / Pengaturan", "Alamat server + token per lane, disimpan lokal di HP")
-        DemoBanner("Lane opencode ASLI: isi alamat opencode serve + password-nya, simpan, status dicek langsung ke server. Lane Muse & jcode BELUM TERHUBUNG (alamatnya baru disimpan).")
+        DemoBanner("Satu pairing gateway = semua lane asli (Muse + jcode + opencode) lewat HTTPS. Token gateway ambil dari file di VPS bot (lihat README), jangan sebar. Pairing per-lane di bawah opsional (opencode direct).")
         Spacer(Modifier.height(12.dp))
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Surface1),
+            border = BorderStroke(1.dp, if (state.gwState == "terhubung") Green.copy(alpha = 0.45f) else Border),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_link), null, tint = Green, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Gateway Krum", color = Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    Text("semua lane", color = Green, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    Chip(when (state.gwState) {
+                        "terhubung" -> "TERHUBUNG"; "cek" -> "NGECEK…"
+                        "gagal" -> "GAGAL"; else -> "BELUM PAIRING"
+                    }, if (state.gwState == "terhubung") Green else Red)
+                }
+                Spacer(Modifier.height(10.dp))
+                LaneField("Alamat gateway", state.gatewayAddr, "https://supermuse.kisora.tech/krum", false) { state.gatewayAddr = it; state.pairingSaved = false }
+                LaneField("Token gateway", state.gatewayToken, if (state.gatewayHasToken) "•••••• tersimpan — isi buat ganti" else "token dari ~/krum-gateway/.env di VPS bot", true) { state.gatewayToken = it; state.pairingSaved = false }
+                if (state.gatewayHasToken) Text("Hapus token tersimpan", color = Red, fontSize = 11.sp, modifier = Modifier.clickable { state.clearToken("gateway") }.padding(bottom = 8.dp))
+                Text("Token = akses penuh ke tim agent kamu. Tersimpan terenkripsi di HP, dikirim cuma sebagai Bearer ke alamat gateway di atas (HTTPS).", color = Faint, fontSize = 10.sp, lineHeight = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { state.savePairing() }, border = BorderStroke(1.dp, Green),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
+                    modifier = Modifier.fillMaxWidth()) { Text("Simpan + tes koneksi gateway", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                if (state.gwState == "gagal" && state.gwError.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp)); Text(state.gwError, color = Red, fontSize = 11.sp, lineHeight = 14.sp)
+                }
+                if (state.gwState == "terhubung") {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Terhubung asli: gateway melaporkan Muse, jcode, opencode siap/kerja. Semua mode Tugas sekarang asli.", color = Green, fontSize = 11.sp, lineHeight = 14.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Pairing per-lane (opsional / direct)", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
 
         val lanes = listOf(
             Triple(MEMBERS[0], "Alamat bridge Muse (bot/bridge)", "alamat bridge bot Muse (host:port)"),
@@ -1369,6 +1554,8 @@ fun PairingScreen(state: AppState) {
                                 },
                                 if (state.ocState == "terhubung") Green else Red,
                             )
+                        } else if (state.gwState == "terhubung") {
+                            Chip("ASLI VIA GATEWAY", Green)
                         } else {
                             Chip("BELUM TERHUBUNG", Red)
                         }
@@ -1429,7 +1616,7 @@ fun PairingScreen(state: AppState) {
             ) {
                 Icon(painterResource(R.drawable.ic_check), null, tint = Green, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Tersimpan lokal (token terenkripsi). Status opencode dicek ke server; lane lain tetap BELUM TERHUBUNG.", color = Green, fontSize = 11.sp)
+                Text("Tersimpan lokal (token terenkripsi). Status gateway + opencode dicek ke server.", color = Green, fontSize = 11.sp)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1446,8 +1633,8 @@ fun PairingScreen(state: AppState) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Krum v1.1.0 · com.azerostudio.krum\n" +
-                        "Tim: Muse ketua + jcode + opencode anggota. Lane opencode terhubung asli; Muse & jcode masih demo.\n" +
+                    "Krum v1.2.0 · com.azerostudio.krum\n" +
+                        "Tim: Muse ketua + jcode + opencode anggota, semua lane asli via krum-gateway (HTTPS + token).\n" +
                         "Token tersimpan terenkripsi di HP ini (Android Keystore), tidak ditampilkan ulang, dan hanya dikirim sebagai basic-auth ke alamat server yang kamu isi. Transport http polos tidak terenkripsi — pakai Tailscale/tunnel/https.",
                     color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
                 )
