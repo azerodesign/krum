@@ -18,6 +18,7 @@ import java.net.URL
  * - POST /task {mode,prompt} -> 202 tugas {id,status,steps,...}
  * - GET  /task/{id}       -> tugas + langkah streaming (polling)
  * - GET  /sessions        -> riwayat tugas gateway per lane
+ * - POST /pair {code}     -> {token} tukar kode sekali pakai
  * Auth: Authorization: Bearer <token permanen> (didapat otomatis via POST /pair {code} kode 6 angka sekali pakai). Token tidak pernah
  * di-log / masuk pesan error. Semua method blocking (background thread).
  */
@@ -28,6 +29,7 @@ data class GwStep(val who: String, val text: String, val ts: Long)
 data class GwTask(
     val id: String, val lane: String, val mode: String, val status: String,
     val steps: List<GwStep>, val result: String?, val error: String?,
+    val prompt: String = "", val createdAt: Long = 0, val updatedAt: Long = 0,
 )
 data class GwSession(val id: String, val lane: String, val title: String, val status: String, val updatedAt: Long)
 
@@ -145,6 +147,8 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
             status = o.optString("status"), steps = steps,
             result = o.optString("result").takeIf { it.isNotBlank() && it != "null" },
             error = o.optString("error").takeIf { it.isNotBlank() && it != "null" },
+            prompt = o.optString("prompt"),
+            createdAt = o.optLong("createdAt"), updatedAt = o.optLong("updatedAt"),
         )
     }
 }
