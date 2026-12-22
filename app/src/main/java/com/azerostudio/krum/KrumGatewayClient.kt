@@ -94,6 +94,14 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
         return out
     }
 
+    /** Tukar kode pairing sekali pakai jadi token gateway. */
+    fun pair(code: String): String {
+        val body = JSONObject().put("code", code)
+        val token = request("POST", "/pair", body).optString("token")
+        if (token.isBlank()) throw GatewayException("Gateway tidak mengembalikan token pairing.")
+        return token
+    }
+
     fun createTask(mode: String, prompt: String): GwTask {
         val body = JSONObject().put("mode", mode).put("prompt", prompt)
         return parseTask(request("POST", "/task", body))
