@@ -3,15 +3,12 @@ package com.azerostudio.krum
 /**
  * Antarmuka klien gateway tim AI.
  *
- * Jalur per lane (v1.1.0):
- * - opencode: TERHUBUNG ASLI — [OpencodeClient] HTTP ke `opencode serve`
- *   (health/sesi/prompt_async/pesan/diff/permission), terverifikasi
- *   melawan server asli. Lane ini tidak lewat antarmuka demo ini.
- * - jcode: BELUM TERHUBUNG — gateway WebSocket port 7643 di sisi server
- *   (menerjemahkan ke harness API jcode, Unix socket jcode-api.sock,
- *   NDJSON) belum dibangun/diuji.
- * - Muse (ketua tim): BELUM TERHUBUNG — bridge antrean watcher yang ada
- *   internal bot, belum ada endpoint aman + auth buat HP.
+ * Jalur per lane (v1.2.0):
+ * - SEMUA lane TERHUBUNG ASLI via [KrumGatewayClient] ke krum-gateway
+ *   (HTTPS token-gated di VPS bot): Muse via antrean watcher,
+ *   jcode & opencode via bridge VM ke VPS agent. Terverifikasi E2E.
+ * - opencode direct ([OpencodeClient], v1.1.0) tetap ada sebagai jalur
+ *   alternatif tanpa gateway, lengkap sesi/diff/permission asli.
  *
  * [DemoGatewayClient] hanya data contoh lokal buat lane yang belum
  * terhubung. Jangan klaim terhubung sebelum terverifikasi melawan
