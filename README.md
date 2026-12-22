@@ -86,3 +86,62 @@ dari versi lama, atau token sudah dirotasi). Di kartu error ada tombol
 hubungkan lagi. Jalur token manual masih ada di *Pengaturan lanjutan*
 di tab Pairing, tapi bukan jalur normal.
 
+
+Token gateway bisa dirotasi: token baru (`openssl rand -hex 32` ke
+`~/krum-gateway/.env`, lalu `sudo systemctl restart krum-gateway`),
+lalu pairing ulang di HP pakai kode baru. Kode gateway ada di
+[`gateway/`](gateway/) repo ini. UI v1.3.0: Tugas jadi chat (bubble +
+antre perintah + ulangi), Sesi ala daftar kontak yang bisa dibuka jadi
+chat, status lane realtime, pairing kode 6 angka.
+
+## Cara hubungkan lane opencode direct (alternatif tanpa gateway)
+
+Di mesin yang menjalankan opencode (VPS/PC kamu):
+`OPENCODE_SERVER_PASSWORD=<password> opencode serve --port 4096 --hostname <host>`.
+Lalu di Krum tab Pairing → Pengaturan lanjutan: alamat
+`http://<host>:4096`, token = password itu (username default
+`opencode`; username khusus: `username:password`), Simpan + tes
+koneksi. Status TERHUBUNG hanya kalau server menjawab
+`GET /global/health` dengan auth itu. Jangan ekspos port opencode ke
+internet tanpa password; http polos bisa disadap — pakai
+Tailscale/WireGuard/SSH tunnel atau https reverse proxy.
+
+## Arsitektur
+
+```
+HP (Krum) --HTTPS+Bearer--> Caddy supermuse.kisora.tech/krum
+        -> krum-gateway (127.0.0.1:7643, systemd, VPS bot)
+             |-- Muse   -> muse-queue.jsonl -> pipa SSH -> watcher Muse (VM)
+             |-- jcode    -> agent-req.jsonl  -> pipa SSH -> VM SSH -> VPS agent: jcode run
+             `-- opencode -> agent-req.jsonl  -> pipa SSH -> VM SSH -> VPS agent: opencode run
+```
+
+Gateway tidak pegang kunci SSH/API key agent: kunci SSH hanya di VM,
+key provider jcode/opencode hanya di VPS agent. Jawaban Muse dari
+Krum ditandai internal+krum — menyeberang pipa ke gateway, tidak
+dikirim ke WhatsApp.
+
+## Build
+
+Kotlin + Jetpack Compose Material 3, minSdk 26, JDK 17, Android SDK
+34. `gradle assembleDebug`. CI GitHub Actions membangun debug APK
+tiap push ke `main`.
+
+## Keamanan
+
+- Token gateway tersimpan terenkripsi di HP (AES-256-GCM, kunci
+  Android Keystore), tidak ditampilkan ulang, tidak di-log.
+- Kode pairing 6 angka: hash sha256 di server (pair.json 600), expiry
+  pendek, sekali pakai, maks 5 percobaan salah, rate limit /pair.
+- Di server token cuma di `~/krum-gateway/.env` (600), gateway bind
+  localhost, publik cuma lewat Caddy HTTPS, auth timing-safe.
+- Token bocor = akses penuh tim agent; rotasi seperti di atas.
+- Build debug untuk pemilik, belum produksi, belum diaudit penuh.
+
+## Lisensi
+
+Belum ditentukan; hak atas kode dipegang pemilik repo.
+
+---
+
+Dibuat oleh **AzeroStudio**. Kumi memimpin, kru mengerjakan. 🐱
