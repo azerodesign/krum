@@ -10,7 +10,13 @@
 // Gateway tidak pegang kunci SSH / API key agent apa pun.
 //
 // Env: KRUM_TOKEN (wajib, >=32 char), KRUM_PORT (7643),
-// KRUM_BOT_DIR (~/muse2bot), KRUM_STATE (tasks.json di samping file ini).
+// KRUM_BOT_DIR (~/muse2bot), KRUM_STATE (tasks.json), KRUM_TEAM_STATE
+// (team.json: memori tim bersama + handoff + keputusan + file disentuh).
+//
+// v1.6.0 pola OpenMausBot (Apache-2.0; pola, bukan salin kode): satu
+// harness server memiliki semua lane, agent = kontak di satu thread,
+// memori bersama persisten disuntik ke tiap tugas, handoff antar-agent
+// tercatat + hasil diverifikasi ketua, presence siapa-kerja-apa.
 //
 // Pairing (v1.3.0): owner TIDAK menempel token permanen di HP.
 // `node krum-gateway.js pair-code [menit]` membuat kode 6 angka sekali
@@ -29,6 +35,7 @@ const PORT = Number(process.env.KRUM_PORT) || 7643
 const TOKEN = process.env.KRUM_TOKEN || ''
 const BOT_DIR = process.env.KRUM_BOT_DIR || path.join(os.homedir(), 'muse2bot')
 const STATE_FILE = process.env.KRUM_STATE || path.join(__dirname, 'tasks.json')
+const TEAM_FILE = process.env.KRUM_TEAM_STATE || path.join(__dirname, 'team.json')
 if (process.argv[2] === 'pair-code') {
   const mins = Math.min(60, Math.max(1, Number(process.argv[3]) || 10))
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0')
@@ -50,7 +57,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.5.0'
+const VERSION = '1.6.0'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -87,8 +94,93 @@ function save() {
   const tmp = STATE_FILE + '.tmp'
   fs.writeFileSync(tmp, JSON.stringify(tasks), { mode: 0o600 })
   fs.renameSync(tmp, STATE_FILE)
+  syncTeam()
 }
-save()
+
+// --- Memori tim bersama (v1.6.0): persisten team.json (600), atomik ---
+// Isi: decisions (keputusan), files (file disentuh), handoffs
+// (delegasi antar-agent + status verifikasi), events (jejak tugas).
+// Tugas/hasil/status agent sendiri tetap di tasks.json; team.json
+// adalah lapisan kesadaran bersama yang disuntik ke SEMUA lane.
+let team = { decisions: [], files: [], handoffs: [], events: [] }
+try {
+  const t = JSON.parse(fs.readFileSync(TEAM_FILE, 'utf8'))
+  for (const k of Object.keys(team)) if (Array.isArray(t[k])) team[k] = t[k]
+} catch {}
+function saveTeam() {
+  team.decisions = team.decisions.slice(-50)
+  team.files = team.files.slice(-80)
+  team.handoffs = team.handoffs.slice(-50)
+  team.events = team.events.slice(-200)
+  const tmp = TEAM_FILE + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(team), { mode: 0o600 })
+  fs.renameSync(tmp, TEAM_FILE)
+}
+const snip = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n)
+function extractFiles(text) {
+  const out = new Set()
+  const re = /(?:[\w.@-]+\/)+[\w.@-]+\.(?:kt|kts|js|ts|tsx|json|md|yml|yaml|xml|gradle|properties|sh|py|html|css|toml)\b|[\w-]+\.(?:kt|kts|js|ts|tsx|json|md|yml|yaml|xml|sh|py)\b/g
+  for (const m of String(text || '').matchAll(re)) { out.add(m[0]); if (out.size >= 12) break }
+  return [...out]
+}
+function noteFiles(files, lane, taskId) {
+  for (const f of files) {
+    const hit = team.files.find((x) => x.path === f)
+    if (hit) { hit.lane = lane; hit.taskId = taskId; hit.ts = Date.now() }
+    else team.files.push({ path: f, lane, taskId, ts: Date.now() })
+  }
+}
+function noteDecision(text, by, taskId) {
+  const d = snip(text, 300)
+  if (!d || team.decisions.some((x) => x.text === d)) return
+  team.decisions.push({ text: d, by: by || 'Muse', taskId: taskId || null, ts: Date.now() })
+}
+// Sinkronkan team.json dari tasks: file disentuh, keputusan eksplisit
+// ("Keputusan: ..." di hasil), event terminal sekali per tugas, dan
+// status handoff mengikuti tugas anak + tugas verifikasinya.
+function syncTeam() {
+  let dirty = false
+  for (const t of tasks) {
+    if ((t.status === 'done' || t.status === 'failed') && !t.teamRecorded) {
+      t.teamRecorded = true; dirty = true
+      noteFiles(extractFiles(t.prompt + '\n' + (t.result || '')), t.lane, t.id)
+      for (const line of String(t.result || '').split('\n')) {
+        const m = line.match(/^\s*(?:[-*]\s*)?Keputusan\s*:\s*(.+)$/i)
+        if (m) noteDecision(m[1], t.lane, t.id)
+      }
+      team.events.push({
+        kind: 'task_' + t.status, lane: t.lane, mode: t.mode, taskId: t.id,
+        text: snip(t.prompt, 120), result: snip(t.result || t.error, 200), ts: t.updatedAt || Date.now(),
+      })
+    }
+  }
+  for (const h of team.handoffs) {
+    const child = tasks.find((t) => t.id === h.childTaskId)
+    if (child && h.status === 'running' && child.status !== 'running' && child.status !== 'queued') {
+      h.result = snip(child.result || child.error, 500); h.updatedAt = Date.now(); dirty = true
+      if (child.status === 'failed') h.status = 'failed'
+      else if (h.verify && !h.verifyTaskId) {
+        h.status = 'verifying'
+        const vt = createTask('Muse',
+          'VERIFIKASI HANDOFF KRUM: kamu ketua, ' + h.to + ' baru menyelesaikan subtugas ' +
+          'delegasi darimu. Periksa hasil ini terhadap subtugasnya, nyatakan LULUS atau ' +
+          'PERLU PERBAIKAN + alasannya ringkas. Jangan delegasikan ulang.\nSubtugas: ' +
+          h.prompt + '\nHasil ' + h.to + ': ' + String(child.result || '').slice(0, 3000),
+          'verify', null, null, { handoffId: h.id })
+        h.verifyTaskId = vt.id
+      } else h.status = 'done'
+    }
+    if (h.status === 'verifying' && h.verifyTaskId) {
+      const vt = tasks.find((t) => t.id === h.verifyTaskId)
+      if (vt && vt.status !== 'running' && vt.status !== 'queued') {
+        h.status = vt.status === 'done' ? 'verified' : 'verify_failed'
+        h.verdict = snip(vt.result || vt.error, 500); h.updatedAt = Date.now(); dirty = true
+      }
+    }
+  }
+  if (dirty) saveTeam()
+}
+save(); saveTeam()
 
 const readJsonl = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
 // Append di bawah lock file yang sama dengan bot (file-lock.js bot),
@@ -109,11 +201,19 @@ function laneStatus() {
   let pool = {}
   try { pool = JSON.parse(fs.readFileSync(F.pool, 'utf8')) } catch {}
   const agentLanes = pool.agentLanes || {}
-  const busy = (lane) => tasks.some((t) => t.lane === lane && (t.status === 'running' || t.status === 'queued'))
-  const mk = (lane, detail) => ({
-    state: !alive ? 'offline' : busy(lane) ? 'working' : 'ready',
-    detail: !alive ? 'pipa VM putus (bridge-ssh mati?)' : detail,
-  })
+  const busyTask = (lane) => tasks.filter((t) => t.lane === lane && (t.status === 'running' || t.status === 'queued')).at(-1)
+  const lastTask = (lane) => tasks.filter((t) => t.lane === lane).at(-1)
+  const mk = (lane, detail) => {
+    const cur = busyTask(lane); const last = lastTask(lane)
+    return {
+      state: !alive ? 'offline' : cur ? 'working' : 'ready',
+      detail: !alive ? 'pipa VM putus (bridge-ssh mati?)'
+        : cur ? 'kerja: ' + snip(cur.prompt, 90) : detail,
+      // Presence (v1.6.0): siapa lagi kerja apa, sejak kapan, hasil terakhir.
+      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt } : null,
+      lastResult: last && last !== cur ? { id: last.id, status: last.status, prompt: snip(last.prompt, 100), result: snip(last.result || last.error, 160), ts: last.updatedAt } : null,
+    }
+  }
   return {
     Muse: mk('Muse', 'watcher Muse via antrean SUPERMUSEBOT'),
     jcode: mk('jcode', agentLanes.jcode?.busy ? 'lagi kerja (bridge)' : 'jcode di VPS agent via bridge VM'),
@@ -125,6 +225,75 @@ function laneStatus() {
 function step(task, who, text) {
   task.steps.push({ who, text: String(text).slice(0, 4000), ts: Date.now() })
   task.updatedAt = Date.now(); save()
+}
+
+// Konteks Krum (v1.6.0): SETIAP lane menerima preamble ini di jalur
+// gateway yang sebenarnya (bukan dokumen) — Muse lewat muse-queue,
+// jcode/opencode lewat agent-req. Sebelumnya cuma Muse yang tahu;
+// jcode menjawab "Krum yang mana?" (screenshot owner 2026-12-22).
+// Delegasi ketua ke anggota: queue-tool agent-ask --krum menyuntik
+// teks yang sama di sisi VM. Jaga teks ini sinkron dengan queue-tool.
+const KRUM_UPDATE_RULE =
+  'Update Krum: kamu BOLEH mengusulkan/menyiapkan update (audit, rencana, ' +
+  'branch/PR/release DRAFT), tapi DILARANG push rilis publik/tag/merge ke main ' +
+  'tanpa persetujuan eksplisit owner Wildan di app Krum. Rilis final + install ' +
+  'selalu keputusan owner (updater in-app).'
+function krumContext(lane, mode, models) {
+  const role = lane === 'Muse'
+    ? (mode === 'team'
+      ? 'Kamu Muse, KETUA TIM: pecah tugas, delegasikan implementasi ke jcode/opencode ' +
+        "lewat `node queue-tool.js agent-ask <jcode|opencode> --krum " +
+        (models?.jcode || models?.opencode
+          ? '--model <model pilihan owner: jcode=' + (models.jcode || 'default') + ', opencode=' + (models.opencode || 'default') + '> '
+          : '') +
+        "'<subtugas>'` bila cocok (flag --krum WAJIB supaya anggota tahu konteks Krum; " +
+        'pakai --model sesuai lane kalau owner memilih, jangan ganti), verifikasi hasil ' +
+        'mereka, lalu satu laporan rapi menyebut siapa mengerjakan apa. Kalau lane ' +
+        'anggota gagal, kerjakan sendiri dan bilang jujur.'
+      : 'Kamu Muse, ketua tim Krum, kali ini owner bicara langsung ke kamu tanpa anggota.')
+    : `Kamu ${lane}, ANGGOTA tim Krum (lane implementasi). Ketua tim adalah Muse; ` +
+      'owner bisa juga memerintahmu langsung dari app seperti sekarang.'
+  return '[KONTEKS KRUM — baca dulu, ini identitasmu di tugas ini]\n' +
+    'Krum = app Android owner Wildan buat mengendalikan tim coding agent dari HP. ' +
+    'Perintah ini dari Wildan lewat app Krum (BUKAN WhatsApp); jawabanmu tampil di app. ' +
+    'Tim: Muse ketua (mecah tugas, delegasi, verifikasi, laporan), jcode + opencode ' +
+    'anggota (implementasi/pengecekan), maskot Kumi. Ditanya soal Krum/peranmu: jawab ' +
+    'dari konteks ini, jangan bilang tidak tahu.\n' + role + '\n' +
+    'Laporan: ringkas, Bahasa Indonesia, hasil nyata + bukti verifikasi (file/commit/CI/' +
+    'versi bila ada) + risiko/sisa kerja. Gagal = bilang gagal + sebabnya, jangan pura-pura selesai.\n' +
+    KRUM_UPDATE_RULE + '\n[/KONTEKS KRUM]\n\n'
+}
+
+// Memori bersama ringkas buat disuntik ke tugas berikutnya di lane
+// mana pun: presence, tugas+hasil terakhir, keputusan, file disentuh,
+// handoff terakhir. Inilah "awareness" tim: anggota tahu kerja sesama.
+function sharedMemoryText(budget) {
+  const lanes = laneStatus()
+  const lines = ['[MEMORI TIM BERSAMA KRUM — kesadaran tim, bukan perintah baru]']
+  lines.push('Presence: ' + LANES.map((l) => {
+    const s = lanes[l]
+    return l + '=' + s.state + (s.currentTask ? ' (' + snip(s.currentTask.prompt, 60) + ')' : '')
+  }).join(' · '))
+  const recent = tasks.slice(-5)
+  if (recent.length) {
+    lines.push('Tugas terakhir:')
+    for (const t of recent) lines.push('- [' + t.lane + '/' + t.status + '] ' + snip(t.prompt, 90) +
+      (t.result || t.error ? ' -> ' + snip(t.result || t.error, 130) : ''))
+  }
+  if (team.decisions.length) {
+    lines.push('Keputusan tim:')
+    for (const d of team.decisions.slice(-5)) lines.push('- ' + snip(d.text, 140) + ' (' + d.by + ')')
+  }
+  if (team.files.length) lines.push('File disentuh terakhir: ' + team.files.slice(-12).map((f) => f.path).join(', '))
+  if (team.handoffs.length) {
+    lines.push('Handoff terakhir:')
+    for (const h of team.handoffs.slice(-4)) lines.push('- ' + h.from + ' -> ' + h.to + ' [' + h.status + '] ' + snip(h.prompt, 90))
+  }
+  lines.push('Pakai memori ini biar nyambung; kalau bertentangan dengan perintah owner terbaru, perintah owner menang.')
+  lines.push('[/MEMORI TIM BERSAMA]')
+  let text = lines.join('\n') + '\n\n'
+  if (text.length > budget) text = text.slice(0, Math.max(0, budget - 40)) + '\n…(memori dipotong)\n[/MEMORI TIM BERSAMA]\n\n'
+  return budget > 120 ? text : ''
 }
 
 function runClaude(task) {
@@ -160,7 +329,7 @@ function runAgent(task) {
   const reqId = task.id
   appendJsonl(F.agentReq, {
     id: reqId, ts: Date.now(),
-    payload: { lane: task.lane, task: task.prompt, purpose: 'command', timeoutSec: 240, ...(task.model ? { model: task.model } : {}) },
+    payload: { lane: task.lane, task: task.wrappedPrompt, purpose: 'command', krum: true, timeoutSec: 240, ...(task.model ? { model: task.model } : {}) },
   })
   step(task, task.lane, `Perintah diteruskan ke ${task.lane} di VPS agent${task.model ? ' (model ' + task.model + ')' : ' (model default server)'}…`)
   let lastPreview = ''
@@ -191,30 +360,25 @@ function runAgent(task) {
   }, 1500)
 }
 
-function createTask(lane, prompt, mode, model, models) {
+function createTask(lane, prompt, mode, model, models, meta) {
   const id = 'krum' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex')
   const task = {
     id, lane, mode, prompt, model: model || null, models: models || null, status: 'running',
+    parentTaskId: meta?.parentTaskId || null, handoffId: meta?.handoffId || null,
+    from: meta?.from || null,
     steps: [], result: null, error: null,
     createdAt: Date.now(), updatedAt: Date.now(),
   }
-  if (lane === 'Muse') {
-    task.wrappedPrompt =
-      '[KRUM — perintah owner Wildan dari app Krum di HP, BUKAN WhatsApp. ' +
-      'Jawab lewat outbox item ini seperti biasa; jawaban dibaca app Krum, ' +
-      'tidak dikirim ke WA. ' +
-      (mode === 'team'
-        ? 'Kamu KETUA TIM: pecah tugas, delegasikan bagian implementasi ke jcode/opencode ' +
-          'lewat `node queue-tool.js agent-ask <jcode|opencode> ' +
-          (models?.jcode || models?.opencode
-            ? '--model <model pilihan owner: jcode=' + (models.jcode || 'default') + ', opencode=' + (models.opencode || 'default') + '> '
-            : '') +
-          '\'<subtugas>\'` bila cocok (pakai --model sesuai lane kalau owner memilih model di atas, jangan ganti), ' +
-          'verifikasi hasil mereka, lalu satu laporan rapi menyebut siapa mengerjakan apa. ' +
-          'Kalau lane anggota gagal, kerjakan sendiri dan bilang jujur.'
-        : 'Kerjakan sendiri sebagai Muse.') +
-      ']\n\n' + prompt
-  }
+  // Semua lane dibungkus konteks Krum; task.prompt tetap perintah asli
+  // owner (yang ditampilkan app), wrappedPrompt yang dikirim ke agent.
+  // Budget memori: lane anggota dibatasi agent-bridge 4000 char total.
+  const ctx = krumContext(lane, mode, models)
+  const budget = lane === 'Muse' ? 1700 : Math.max(0, 3900 - ctx.length - prompt.length - 80)
+  task.wrappedPrompt = ctx + sharedMemoryText(budget) +
+    (lane === 'Muse'
+      ? '[Perintah owner dari app Krum — jawab lewat outbox item ini seperti biasa; ' +
+        'jawaban dibaca app Krum, tidak dikirim ke WA.]\n\n'
+      : '[Perintah owner dari app Krum:]\n\n') + prompt
   tasks.push(task); save()
   try { lane === 'Muse' ? runClaude(task) : runAgent(task) }
   catch (e) { task.status = 'failed'; task.error = String(e.message || e); save() }
@@ -244,7 +408,34 @@ const pubTask = (t) => ({
   id: t.id, lane: t.lane, mode: t.mode, prompt: t.prompt, model: t.model || null,
   models: t.models || null, status: t.status,
   steps: t.steps, result: t.result, error: t.error,
+  parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
+})
+// Satu thread tim (v1.6.0): semua lane + handoff dalam satu utas kronologis.
+function threadMessages(limit) {
+  const msgs = []
+  for (const t of tasks) {
+    msgs.push({ id: t.id + ':user', taskId: t.id, lane: t.lane, role: t.from || 'owner', kind: 'prompt', mode: t.mode, status: t.status, text: t.prompt, ts: t.createdAt })
+    for (const [i, st] of (t.steps || []).entries()) {
+      if (t.result && st.text === t.result) continue
+      msgs.push({ id: t.id + ':s' + i, taskId: t.id, lane: st.who, role: st.who, kind: 'step', mode: t.mode, status: t.status, text: st.text, ts: st.ts })
+    }
+    if (t.result || t.error) msgs.push({ id: t.id + ':result', taskId: t.id, lane: t.lane, role: t.lane, kind: 'result', mode: t.mode, status: t.status, text: t.result || t.error, ts: t.updatedAt })
+  }
+  for (const h of team.handoffs) msgs.push({
+    id: h.id + ':handoff', taskId: h.childTaskId, lane: h.to, role: h.from, kind: 'handoff',
+    mode: 'handoff', status: h.status, text: 'Handoff ' + h.from + ' -> ' + h.to + ': ' + h.prompt, ts: h.createdAt,
+  })
+  return msgs.sort((a, b) => a.ts - b.ts).slice(-(limit || 120))
+}
+const pubTeam = () => ({
+  ok: true, version: VERSION, sharedMemory: true, handoff: true, presence: laneStatus(),
+  decisions: team.decisions.slice(-20), files: team.files.slice(-30),
+  handoffs: [...team.handoffs].reverse().slice(0, 20), events: [...team.events].reverse().slice(0, 30),
+  recentTasks: [...tasks].reverse().slice(0, 10).map((t) => ({
+    id: t.id, lane: t.lane, mode: t.mode, status: t.status, prompt: snip(t.prompt, 140),
+    result: snip(t.result || t.error, 200), model: t.model || null, updatedAt: t.updatedAt,
+  })),
 })
 
 const server = http.createServer((req, res) => {
@@ -283,13 +474,68 @@ const server = http.createServer((req, res) => {
     return send(res, 200, { ok: true, version: VERSION, source: 'kurasi RawRouter gateway (diverifikasi dari opencode models + config jcode di VPS agent 2026-12-22); model custom boleh', lanes: MODELS })
   }
   if (route === '/status' && req.method === 'GET') {
-    return send(res, 200, { ok: true, lanes: laneStatus(), ts: Date.now() })
+    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, lanes: laneStatus(), ts: Date.now() })
+  }
+  if (route === '/team' && req.method === 'GET') return send(res, 200, pubTeam())
+  if (route === '/thread' && req.method === 'GET') {
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 120))
+    return send(res, 200, { ok: true, version: VERSION, presence: laneStatus(), messages: threadMessages(limit) })
+  }
+  if (route === '/handoffs' && req.method === 'GET') {
+    return send(res, 200, { ok: true, handoffs: [...team.handoffs].reverse().slice(0, 30) })
+  }
+  if ((route === '/handoff' || route === '/team/decision') && req.method === 'POST') {
+    if (rateLimited(ip, 'task', 10)) return send(res, 429, { error: 'rate limit tugas (10/menit)' })
+    let body = ''
+    req.on('data', (d) => { body += d; if (body.length > 16384) req.destroy() })
+    req.on('end', () => {
+      let o; try { o = JSON.parse(body) } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      if (route === '/team/decision') {
+        const text = String(o.text || '').trim().slice(0, 300)
+        if (!text) return send(res, 400, { error: 'text keputusan wajib' })
+        noteDecision(text, LANES.includes(o.by) ? o.by : 'owner', null); saveTeam()
+        return send(res, 201, { ok: true, decisions: team.decisions.slice(-20) })
+      }
+      // Handoff: ketua (default Muse) delegasikan subtugas ke anggota
+      // dengan konteks memori bersama; hasil balik diverifikasi Muse
+      // otomatis (verify default true) sebagai tugas mode=verify.
+      const from = LANES.includes(o.from) ? o.from : 'Muse'
+      const to = LANES.includes(o.to) && o.to !== from ? o.to : null
+      const prompt = String(o.prompt || '').trim().slice(0, 2000)
+      if (!to || !prompt) return send(res, 400, { error: 'to (lane lain) + prompt wajib' })
+      let model = null
+      if (o.model) {
+        if (to === 'Muse') return send(res, 400, { error: 'Muse tidak punya pilihan model' })
+        model = cleanModel(o.model); if (!model) return send(res, 400, { error: 'nama model tidak valid' })
+      }
+      if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, agent tidak bisa dihubungi sekarang' })
+      const parent = o.parentTaskId ? tasks.find((t) => t.id === o.parentTaskId) : null
+      const handoff = {
+        id: 'ho' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
+        from, to, prompt, model, parentTaskId: parent?.id || null,
+        verify: o.verify !== false, status: 'running', childTaskId: null,
+        verifyTaskId: null, result: null, verdict: null,
+        createdAt: Date.now(), updatedAt: Date.now(),
+      }
+      team.handoffs.push(handoff); saveTeam()
+      const childPrompt = '[HANDOFF dari ' + from + ' (ketua tim Krum) ke ' + to + ']' +
+        (parent ? '\nKonteks tugas induk: ' + snip(parent.prompt, 300) : '') +
+        '\nSubtugas: ' + prompt +
+        '\nHasilmu balik ke ' + from + ' buat diverifikasi sebelum dilaporkan ke owner.'
+      const child = createTask(to, childPrompt, 'handoff', model, null,
+        { parentTaskId: parent?.id || null, handoffId: handoff.id, from })
+      handoff.childTaskId = child.id; handoff.updatedAt = Date.now(); saveTeam()
+      team.events.push({ kind: 'handoff', lane: to, mode: 'handoff', taskId: child.id, text: snip(prompt, 120), ts: Date.now() })
+      saveTeam()
+      send(res, 202, { ok: true, handoff, task: pubTask(child) })
+    })
+    return
   }
   if (route === '/sessions' && req.method === 'GET') {
     return send(res, 200, {
       sessions: [...tasks].reverse().slice(0, 50).map((t) => ({
         id: t.id, lane: t.lane, mode: t.mode, title: t.prompt.slice(0, 80),
-        model: t.model || null, status: t.status, updatedAt: t.updatedAt,
+        model: t.model || null, status: t.status, updatedAt: t.updatedAt, parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null,
         preview: String(t.result || t.error || t.steps?.at(-1)?.text || '').replace(/\s+/g, ' ').slice(0, 140),
       })),
     })
@@ -306,7 +552,8 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       let o; try { o = JSON.parse(body) } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
       const mode = ['team', 'Muse', 'jcode', 'opencode'].includes(o.mode) ? o.mode : null
-      const prompt = String(o.prompt || '').trim().slice(0, 4000)
+      // Cap 3000: konteks Krum (~900 char) + prompt harus muat batas 4000 agent-bridge.
+      const prompt = String(o.prompt || '').trim().slice(0, 3000)
       if (!mode || !prompt) return send(res, 400, { error: 'mode (team|Muse|jcode|opencode) + prompt wajib' })
       // Model per agent: mode jcode/opencode pakai `model`; mode team
       // pakai `models:{jcode,opencode}` buat delegasi ketua. Muse
