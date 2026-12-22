@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Updater dalam app (v1.5.0+): install APK update lewat
+         installer sistem + notifikasi update tersedia. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:label="Krum"
         android:icon="@mipmap/ic_launcher"
@@ -9,11 +13,22 @@
         android:allowBackup="false"
         android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Menyajikan APK update dari cache ke installer sistem. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.azerostudio.krum.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>
