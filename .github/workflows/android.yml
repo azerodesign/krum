@@ -39,7 +39,25 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      # Keystore stabil (mulai v1.5.0) dari GitHub Secrets, pola Kadan:
+      # semua APK CI bertanda tangan sama -> update in-app mulus.
+      # Kalau secret belum ada, build tetap jalan (debug biasa,
+      # hanya buat compile-check, jangan jadikan asset rilis).
+      - name: Decode stable signing keystore
+        env:
+          KRUM_KEYSTORE_B64: ${{ secrets.KRUM_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KRUM_KEYSTORE_B64" ]; then
+            echo "$KRUM_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/krum.p12"
+            echo "KRUM_KEYSTORE_PATH=$RUNNER_TEMP/krum.p12" >> "$GITHUB_ENV"
+            echo "stable signing: ON"
+          else
+            echo "stable signing: OFF (secret KRUM_KEYSTORE_B64 kosong)"
+          fi
+
       - name: Build debug APK
+        env:
+          KRUM_KEYSTORE_PASSWORD: ${{ secrets.KRUM_KEYSTORE_PASSWORD }}
         run: gradle assembleDebug --stacktrace
 
       - name: Upload debug APK
