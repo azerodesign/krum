@@ -8,9 +8,12 @@ membagi kerjaan, dan memverifikasi hasil — sementara **jcode** dan
 **opencode** jadi anggota yang mengerjakan. Kamu tinggal pantau progres,
 review diff, lalu approve atau reject.
 
-Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
+Identitasnya **monogram K** elegan (stem + leg ivory, arm ember-orange)
+di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
-> **Status v1.6.0: SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
+![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
+
+> **Status v1.7.0 (BIG UPDATE rebranding + redesign): SEMUA lane TERHUBUNG ASLI** via **krum-gateway**
 > (satu pintu HTTPS token-gated di VPS bot): **Muse** ketua via
 > antrean watcher SUPERMUSEBOT, **jcode** + **opencode** anggota via
 > bridge VM ke VPS agent. Mode Tim penuh / Muse / jcode / opencode
@@ -23,7 +26,7 @@ Maskotnya **Kumi**, kucing hoodie ungu yang memimpin kru-nya.
 
 ## Download
 
-APK v1.6.0 (UX dirapikan + konteks Krum ke semua agent + usulan update oleh tim): **[krum-v1.6.0.apk](https://github.com/azerodesign/krum/releases/download/v1.6.0/krum-v1.6.0.apk)** — pengguna v1.5.0 bisa update dari dalam app
+APK v1.7.0 (rebranding monogram K + redesign obsidian/ember-orange): **[krum-v1.7.0.apk](https://github.com/azerodesign/krum/releases/download/v1.7.0/krum-v1.7.0.apk)** — pengguna v1.5.0+ bisa update dari dalam app
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
@@ -49,6 +52,29 @@ Dua mode perintah:
   satu-satu, kayak kontak biasa.
 
 ## Fitur
+
+- **Rebranding + redesign (v1.7.0, big update)** — identitas utama
+  **monogram K** vektor (stem + leg ivory hangat, arm ember-orange;
+  terbaca di ukuran kecil, ada varian monochrome buat themed icon +
+  mark kecil buat notifikasi) menggantikan logo maskot sebagai ikon
+  app/splash/header; Kumi tetap maskot pendukung. Palet baru: hitam
+  **obsidian** `#0B0908` + satu aksen **ember-orange elegant**
+  `#E07A2F`/`#C75B12`, teks ivory/sand hangat, status semantik diredam
+  (sage/merah bata/madu) — tanpa ungu/cyan, tanpa gradient/glow
+  dekoratif, konsisten di Tim/Tugas/Sesi/Diff/Pairing, splash, dan
+  notifikasi. Ikon UI digambar ulang satu family (24-grid, stroke
+  1.8, round cap/join, outline — panduan skill icon-design), bukan
+  emoji/campuran filled. Pola interface agent ala **shadcn AI
+  Elements** diadaptasi native Compose: langkah agent jadi **Trace**
+  seragam bisa dilipat (Reasoning/Tool/Plan/Subagent/Confirmation
+  dengan timeline), **subagent card** per lane, **confirmation**
+  approve/deny seragam (izin opencode, diff, approve update),
+  **queue/plan** checklist (kartu Rencana & antrean di Tim + antrean
+  bernomor di Tugas), **prompt input** rapi + **suggestion chips**,
+  **model selector** chip netral. Fungsionalitas v1.6.0 utuh
+  (gateway pairing, lane asli, updater, picker model). Sekalian
+  blok thread tim yang nyasar di dialog model picker dipindah ke
+  tab Sesi. Preview brand: `docs/branding/`.
 
 - **Konteks Krum ke semua agent (v1.6.0)** — gateway menyuntikkan
   preamble konteks ke SETIAP lane di jalur aslinya (Muse via antrean
@@ -126,7 +152,7 @@ Dua mode perintah:
   token tersimpan **terenkripsi** di HP (Android Keystore), tidak
   pernah ditampilkan. Error 401 ada penjelasan sebab + tombol aksi
   (tes ulang / hapus token lama / minta kode baru).
-- Dark theme Material 3, aksen ungu, Bahasa Indonesia.
+- Dark theme Material 3 obsidian + ember-orange, Bahasa Indonesia.
 
 ## Cara hubungkan (gateway, semua lane)
 
@@ -223,4 +249,4 @@ Belum ditentukan; hak atas kode dipegang pemilik repo.
 
 ---
 
-Dibuat oleh **AzeroStudio**. Kumi memimpin, kru mengerjakan. 🐱
+Dibuat oleh **AzeroStudio**. Satu perintah, tim AI yang kerja.
