@@ -51,14 +51,23 @@ Dua mode perintah:
 ```
 HP (Krum, Kotlin + Compose)
         │  satu format event seragam (harness)
-        ├── Muse    — via bridge antrean watcher
-        ├── jcode     — via jcode gateway
+        ├── Muse    — via bridge antrean watcher (bridge bot)
+        ├── jcode     — via gateway WebSocket port 7643
         └── opencode  — via opencode serve (HTTP API)
 ```
 
 Satu harness menormalisasi semua lane jadi format event yang sama,
 jadi UI tidak perlu tahu detail protokol tiap agent. Agent tetap
 hidup di VPS pemilik; Krum adalah remote-nya, bukan IDE di HP.
+
+Catatan lane jcode: daemon `jcode serve` aslinya mendengarkan Unix
+socket lokal (`jcode-api.sock`, harness API NDJSON), bukan TCP.
+Gateway di sisi server yang membuka WebSocket port **7643** untuk HP
+(pairing alamat + token) dan menerjemahkannya ke socket lokal itu.
+Token pairing adalah gerbang akses, bukan enkripsi — gateway
+sebaiknya di belakang Tailscale/WireGuard/SSH tunnel, jangan
+diekspos mentah ke internet. Pairing ke gateway asli saat ini
+**diparkir** sampai gateway-nya siap dan terverifikasi.
 
 ## Roadmap
 
@@ -72,8 +81,17 @@ hidup di VPS pemilik; Krum adalah remote-nya, bukan IDE di HP.
 
 ## Build
 
-Kotlin + Jetpack Compose Material 3, minSdk 26. CI GitHub Actions
-membangun debug APK tiap push ke `main`.
+Kotlin + Jetpack Compose Material 3, minSdk 26. Prasyarat: JDK 17
+dan Android SDK (platform 34, build-tools 34.0.0).
+
+```bash
+gradle assembleDebug
+# → app/build/outputs/apk/debug/app-debug.apk
+```
+
+CI GitHub Actions membangun debug APK yang sama tiap push ke `main`
+dan mengunggahnya sebagai artifact. Tanpa server, buka app dan pakai
+mode **DEMO** untuk mencoba alur sesi → tugas → diff approve/reject.
 
 ## Keamanan
 
@@ -84,6 +102,11 @@ membangun debug APK tiap push ke `main`.
 - Aksi berisiko selalu lewat approval card — agent tidak jalan sendiri
   tanpa persetujuanmu.
 - Keamanan belum diaudit; jangan pakai token produksi di versi demo.
+
+## Lisensi
+
+Lisensi **belum ditentukan**. Sampai ada berkas `LICENSE` di repo
+ini, seluruh hak atas kode Krum dipegang pemilik repo.
 
 ---
 
