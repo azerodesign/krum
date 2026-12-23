@@ -112,7 +112,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.8.4'
+const VERSION = '1.8.5'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -529,9 +529,42 @@ function laneStatus() {
   }
 }
 
+// Checkpoint terstruktur (v1.8.5, melengkapi checkpoint v1.8.4):
+// tiap fase/langkah memperbarui checkpoint {phase, updatedAt,
+// stepCount, lastStep, lastError} persisten di tasks.json. App
+// menampilkan kartu progres + error terakhir + ringkasan sebelum
+// owner memilih Lanjutkan dari checkpoint / Ulangi / Batalkan
+// (POST /task/:id/resume). Continue = tugas baru berisi ringkasan
+// checkpoint, agent wajib verifikasi keadaan nyata dulu; tanpa
+// auto-merge/rilis publik. Resume yang masih jalan / lanjutannya
+// masih jalan = 409 anti dobel.
+function checkpointPhase(status) {
+  return { queued: 'antre', running: 'kerja', done: 'selesai', failed: 'gagal',
+    interrupted: 'terputus', cancelled: 'dibatalkan' }[status] || status || 'kerja'
+}
+function touchCheckpoint(task) {
+  task.checkpoint = {
+    phase: checkpointPhase(task.status), updatedAt: Date.now(),
+    stepCount: (task.steps || []).length,
+    lastStep: snip(task.steps?.at(-1)?.text, 300),
+    lastError: task.error ? snip(task.error, 300) : null,
+  }
+  return task.checkpoint
+}
+function checkpointOf(t) {
+  const cp = t.checkpoint || {}
+  return {
+    phase: cp.phase || checkpointPhase(t.status),
+    updatedAt: cp.updatedAt || t.updatedAt || t.createdAt || 0,
+    stepCount: cp.stepCount ?? (t.steps || []).length,
+    lastStep: cp.lastStep || snip(t.steps?.at(-1)?.text, 300),
+    lastError: cp.lastError || (t.error ? snip(t.error, 300) : null),
+    resumable: ['failed', 'interrupted', 'cancelled'].includes(t.status),
+  }
+}
 function step(task, who, text) {
   task.steps.push({ who, text: String(text).slice(0, 4000), ts: Date.now() })
-  task.updatedAt = Date.now(); save()
+  task.updatedAt = Date.now(); touchCheckpoint(task); save()
 }
 
 // Konteks Krum (v1.6.0): SETIAP lane menerima preamble ini di jalur
@@ -719,6 +752,8 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
     sessionId: conv.id,
     parentTaskId: meta?.parentTaskId || null, handoffId: meta?.handoffId || null,
     from: meta?.from || null, devTaskId: meta?.devTaskId || null,
+    resumedFrom: meta?.resumedFrom || null, checkpointAction: meta?.checkpointAction || null,
+    checkpoint: null,
     // Meta lampiran buat app (tanpa path server); path hanya di
     // wrappedPrompt antrean Muse buat bridge-media + muse.read.
     attachment: attachment ? { name: attachment.name, mime: attachment.mime, bytes: attachment.bytes } : null,
@@ -739,7 +774,7 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
       ? '[Perintah owner dari app Krum — jawab lewat outbox item ini seperti biasa; ' +
         'jawaban dibaca app Krum, tidak dikirim ke WA.]\n\n'
       : '[Perintah owner dari app Krum:]\n\n') + imageNote + prompt
-  tasks.push(task); save()
+  touchCheckpoint(task); tasks.push(task); save()
   // Checkpoint (usulan tim): progres + error terakhir persisten di
   // tasks.json per tugas; app yang dibuka lagi lanjut memantau tugas
   // running/queued per lane dari checkpoint ini, bukan mulai nol.
@@ -845,6 +880,7 @@ saveProposals()
 // (tasks.json) + tugas verifikasi Muse; tidak ada status karangan.
 const DEV_KINDS = ['fitur', 'fix', 'update']
 const DEV_CHANGELOG = [
+  { version: '1.8.5', notes: 'Checkpoint & pemulihan sesi lengkap (usulan tim diapprove owner): kartu checkpoint progres + error terakhir + ringkasan sebelum lanjut, aksi Lanjutkan dari checkpoint (agent verifikasi ringkasan dulu) / Ulangi / Batalkan via POST /task/:id/resume anti dobel 409, fase checkpoint terstruktur persisten di gateway.' },
   { version: '1.8.4', notes: 'Sesi + antrean per lane terpisah (chat jcode tidak lagi antre ke Muse), tombol Stop per lane, new session per lane (sesi lama tetap di tab Sesi), delegasi wajib ketua Muse, checkpoint tugas persisten lanjut dipantau saat app dibuka lagi.' },
   { version: '1.8.3', notes: 'Kecepatan: polling app adaptif (1 dtk di awal tugas), notifikasi 8/20 dtk, gateway fast-path sapaan instan + poll hasil 600ms cache mtime, panel Update Tim aktif di gateway live.' },
   { version: '1.8.2', notes: 'Panel Update Tim gabung Usulan Update tim: minta tim mengembangkan Krum (fitur/fix/update), status antre/kerja/verifikasi/siap rilis, approve/reject owner, riwayat versi + status build terakhir. Notifikasi kerja tim + polling tahan putus.' },
@@ -968,6 +1004,8 @@ const pubTask = (t) => ({
   steps: t.steps, result: t.result, error: t.error,
   parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null, sessionId: t.sessionId || null,
   devTaskId: t.devTaskId || null,
+  resumedFrom: t.resumedFrom || null, checkpointAction: t.checkpointAction || null,
+  checkpoint: checkpointOf(t),
   attachment: t.attachment || null,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
 })
@@ -1315,6 +1353,56 @@ const server = http.createServer((req, res) => {
         : { id: sm[1], lane: list[0].lane, mode: list[0].mode, title: list[0].prompt.slice(0, 80) },
       tasks: list.map(pubTask),
     })
+  }
+  const rm = route.match(/^\/task\/([A-Za-z0-9_-]+)\/resume$/)
+  if (rm && req.method === 'POST') {
+    if (rateLimited(ip, 'task', 20)) return send(res, 429, { error: 'rate limit (20/menit)' })
+    let body = ''
+    req.on('data', (d) => { body += d; if (body.length > 4096) req.destroy() })
+    req.on('end', () => {
+      let o = {}; try { o = body ? JSON.parse(body) : {} } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      const action = ['continue', 'retry', 'cancel'].includes(o.action) ? o.action : null
+      if (!action) return send(res, 400, { error: 'action harus continue|retry|cancel' })
+      const orig = tasks.find((x) => x.id === rm[1])
+      if (!orig) return send(res, 404, { error: 'tugas tidak ketemu' })
+      if (action === 'cancel') {
+        if (orig.status === 'cancelled') return send(res, 200, pubTask(orig))
+        if (!cancelTask(orig, 'owner'))
+          return send(res, 409, { error: 'tugas sudah ' + orig.status + ', tidak bisa dibatalkan (checkpoint tetap bisa dilanjutkan/diulangi)' })
+        return send(res, 200, pubTask(orig))
+      }
+      if (['running', 'queued'].includes(orig.status))
+        return send(res, 409, { error: 'tugas masih jalan/antre di lane ' + orig.lane + ' — checkpoint-nya hidup, tunggu selesai atau Stop dulu' })
+      if (!['failed', 'interrupted', 'cancelled'].includes(orig.status))
+        return send(res, 409, { error: 'tugas status ' + orig.status + ' tidak perlu dilanjutkan' })
+      const liveChild = tasks.find((x) => x.resumedFrom === orig.id && ['running', 'queued'].includes(x.status))
+      if (liveChild) return send(res, 409, { error: 'checkpoint ini sudah dilanjutkan dan masih jalan (id ' + liveChild.id + ')' })
+      if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, agent tidak bisa dihubungi sekarang' })
+      const cp = checkpointOf(orig)
+      const mode = ['team', 'Muse', 'jcode', 'opencode'].includes(orig.mode) ? orig.mode : orig.lane
+      let prompt
+      if (action === 'retry') prompt = orig.prompt
+      else {
+        const lastSteps = (orig.steps || []).slice(-6)
+          .map((st, i) => (i + 1) + '. [' + st.who + '] ' + snip(st.text, 220)).join('\n')
+        prompt = '[LANJUTKAN DARI CHECKPOINT KRUM id=' + orig.id + '] Owner memilih ' +
+          '"Lanjutkan dari checkpoint" di app setelah tugas sebelumnya ' + cp.phase + '.\n' +
+          'Perintah asli owner: ' + snip(orig.prompt, 1200) + '\n' +
+          'Ringkasan checkpoint (fase ' + cp.phase + ', ' + cp.stepCount + ' langkah):\n' +
+          (lastSteps || '(belum ada langkah tercatat)') + '\n' +
+          'Error terakhir: ' + (cp.lastError || '-') + '\n' +
+          'Instruksi: VERIFIKASI dulu ringkasan di atas terhadap keadaan nyata ' +
+          '(file/status/versi) sebelum melanjutkan — jangan percaya checkpoint mentah, ' +
+          'jangan ulang bagian yang sudah beres, jangan auto-merge/rilis publik. ' +
+          'Lanjutkan sisa pekerjaannya, lalu laporkan ringkasan perubahan + bukti verifikasi.'
+      }
+      const child = createTask(orig.lane, prompt.slice(0, orig.lane === 'Muse' ? 3000 : 1800),
+        mode, orig.model || null, orig.models || null,
+        { sessionId: orig.sessionId || null, resumedFrom: orig.id, checkpointAction: action })
+      orig.resumedBy = child.id; orig.updatedAt = Date.now(); save()
+      send(res, 202, pubTask(child))
+    })
+    return
   }
   const cm = route.match(/^\/task\/([A-Za-z0-9_-]+)\/cancel$/)
   const lm = route.match(/^\/lane\/(Muse|jcode|opencode)\/stop$/)
