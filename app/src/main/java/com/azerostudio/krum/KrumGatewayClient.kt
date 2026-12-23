@@ -45,9 +45,21 @@ import javax.net.ssl.SSLException
  */
 class GatewayException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+data class GwQueuedTask(
+    val id: String, val prompt: String, val mode: String,
+    val position: Int, val createdAt: Long = 0,
+)
 data class GwLane(
     val state: String, val detail: String,
     val currentTask: String = "", val lastResult: String = "",
+    // v1.8.6: antrean + tugas jalan ASLI dari GET /status gateway
+    // (bukan tebakan lokal). Gateway lama: kosong/0, UI jujur.
+    val queued: Int = 0, val queuedTasks: List<GwQueuedTask> = emptyList(),
+    val currentTaskId: String = "", val currentStatus: String = "",
+    // Update terakhir lane dari updatedAt tugas gateway nyata
+    // (current/last); gateway lama tanpa field ini = 0, UI fallback
+    // ke updatedAt sesi/task, tidak mengarang waktu.
+    val updatedAt: Long = 0,
 )
 data class GwHandoff(
     val id: String, val from: String, val to: String, val prompt: String,
@@ -76,6 +88,7 @@ data class GwTask(
     val prompt: String = "", val createdAt: Long = 0, val updatedAt: Long = 0,
     val model: String? = null, val sessionId: String = "",
     val checkpoint: GwCheckpoint = GwCheckpoint(), val resumedFrom: String? = null,
+    val clientMsgId: String = "",
 )
 data class GwSession(
     val id: String, val lane: String, val title: String, val status: String,
@@ -230,10 +243,26 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
             val o = lanes.optJSONObject(id) ?: continue
             val cur = o.optJSONObject("currentTask")
             val last = o.optJSONObject("lastResult")
+            val qa = o.optJSONArray("queuedTasks")
+            val queuedTasks = if (qa == null) emptyList() else (0 until qa.length()).mapNotNull { i ->
+                qa.optJSONObject(i)?.let { q ->
+                    GwQueuedTask(q.optString("id"), q.optString("prompt"),
+                        q.optString("mode"), q.optInt("position", i + 1), q.optLong("createdAt"))
+                }
+            }
             out[id] = GwLane(
                 o.optString("state", "?"), o.optString("detail", ""),
                 currentTask = cur?.optString("prompt") ?: "",
                 lastResult = if (last != null) last.optString("status") + ": " + last.optString("result") else "",
+                queued = o.optInt("queued", queuedTasks.size),
+                queuedTasks = queuedTasks,
+                currentTaskId = cur?.optString("id") ?: "",
+                currentStatus = cur?.optString("status") ?: "",
+                updatedAt = maxOf(
+                    o.optLong("updatedAt"),
+                    cur?.optLong("updatedAt") ?: 0,
+                    last?.optLong("ts") ?: 0,
+                ),
             )
         }
         if (out.isEmpty()) throw GatewayException("Gateway tidak melaporkan lane apa pun.")
@@ -271,8 +300,11 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
         mode: String, prompt: String,
         model: String? = null, models: Map<String, String>? = null,
         image: GwImage? = null, sessionId: String? = null,
+        clientMsgId: String? = null,
     ): GwTask {
         val body = JSONObject().put("mode", mode).put("prompt", prompt)
+        // Ack lokal v1.8.6: gateway dedupe POST ulang id yang sama.
+        if (!clientMsgId.isNullOrBlank()) body.put("clientMsgId", clientMsgId)
         if (!sessionId.isNullOrBlank()) body.put("sessionId", sessionId)
         if (image != null) {
             body.put("image", JSONObject().put("mime", image.mime).put("data", image.base64))
@@ -527,6 +559,7 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
                 )
             } ?: GwCheckpoint(),
             resumedFrom = o.optString("resumedFrom").takeIf { it.isNotBlank() && it != "null" },
+            clientMsgId = o.optString("clientMsgId").takeIf { it != "null" } ?: "",
         )
     }
 }

@@ -112,7 +112,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.8.5'
+const VERSION = '1.8.6'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -507,7 +507,11 @@ function laneStatus() {
   let pool = {}
   try { pool = JSON.parse(fs.readFileSync(F.pool, 'utf8')) } catch {}
   const agentLanes = pool.agentLanes || {}
-  const busyTask = (lane) => tasks.filter((t) => t.lane === lane && (t.status === 'running' || t.status === 'queued')).at(-1)
+  // v1.8.6: tugas jalan = yang running (bukan antrean terbaru);
+  // antrean gateway diekspos apa adanya biar app tidak menebak.
+  const busyTask = (lane) => tasks.find((t) => t.lane === lane && t.status === 'running')
+    || tasks.find((t) => t.lane === lane && t.status === 'queued')
+  const queuedTasks = (lane) => tasks.filter((t) => t.lane === lane && t.status === 'queued')
   const lastTask = (lane) => tasks.filter((t) => t.lane === lane).at(-1)
   const mk = (lane, detail) => {
     const cur = busyTask(lane); const last = lastTask(lane)
@@ -516,8 +520,15 @@ function laneStatus() {
       detail: !alive ? 'pipa VM putus (bridge-ssh mati?)'
         : cur ? 'kerja: ' + snip(cur.prompt, 90) : detail,
       // Presence (v1.6.0): siapa lagi kerja apa, sejak kapan, hasil terakhir.
-      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt, sessionId: cur.sessionId || null } : null,
-      queued: tasks.filter((t) => t.lane === lane && t.status === 'queued').length,
+      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt, sessionId: cur.sessionId || null, status: cur.status, updatedAt: cur.updatedAt || cur.createdAt || 0 } : null,
+      // v1.8.6: update terakhir lane dari updatedAt tugas nyata
+      // (jalan/antre/terakhir), buat label status app. 0 = belum ada.
+      updatedAt: Math.max(cur?.updatedAt || 0, last?.updatedAt || 0),
+      queued: queuedTasks(lane).length,
+      queuedTasks: queuedTasks(lane).slice(0, 10).map((t, i) => ({
+        id: t.id, prompt: snip(t.prompt, 120), mode: t.mode,
+        position: i + 1, createdAt: t.createdAt, sessionId: t.sessionId || null,
+      })),
       lastResult: last && last !== cur ? { id: last.id, status: last.status, prompt: snip(last.prompt, 100), result: snip(last.result || last.error, 160), ts: last.updatedAt } : null,
     }
   }
@@ -753,6 +764,9 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
     parentTaskId: meta?.parentTaskId || null, handoffId: meta?.handoffId || null,
     from: meta?.from || null, devTaskId: meta?.devTaskId || null,
     resumedFrom: meta?.resumedFrom || null, checkpointAction: meta?.checkpointAction || null,
+    // v1.8.6 ack lokal + dedupe: id pesan dari app, POST /task yang
+    // diulang dengan id sama mengembalikan tugas yang sama.
+    clientMsgId: meta?.clientMsgId || null,
     checkpoint: null,
     // Meta lampiran buat app (tanpa path server); path hanya di
     // wrappedPrompt antrean Muse buat bridge-media + muse.read.
@@ -1005,6 +1019,7 @@ const pubTask = (t) => ({
   parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null, sessionId: t.sessionId || null,
   devTaskId: t.devTaskId || null,
   resumedFrom: t.resumedFrom || null, checkpointAction: t.checkpointAction || null,
+  clientMsgId: t.clientMsgId || null,
   checkpoint: checkpointOf(t),
   attachment: t.attachment || null,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
@@ -1072,7 +1087,7 @@ const server = http.createServer((req, res) => {
     return send(res, 200, { ok: true, version: VERSION, source: 'kurasi RawRouter gateway (diverifikasi dari opencode models + config jcode di VPS agent 2026-12-22); model custom boleh', lanes: MODELS })
   }
   if (route === '/status' && req.method === 'GET') {
-    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, devTasks: true, laneQueues: true, laneSessions: true, stopTask: true, delegationRule: true, checkpoint: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
+    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, devTasks: true, laneQueues: true, laneSessions: true, stopTask: true, delegationRule: true, checkpoint: true, localAck: true, laneQueueDetail: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
   }
   if (route === '/moli' && req.method === 'GET') {
     return send(res, 200, {
@@ -1481,11 +1496,26 @@ const server = http.createServer((req, res) => {
           return send(res, 400, { error: 'sessionId itu sesi lane/mode lain (' + rec.mode + '), sesi per lane tidak bisa dicampur' })
         }
       }
+      // Dedupe ack lokal (v1.8.6): kirim ulang / retry jaringan
+      // dengan clientMsgId sama = tugas yang sama, bukan tugas baru.
+      let clientMsgId = null
+      if (o.clientMsgId != null) {
+        clientMsgId = String(o.clientMsgId)
+        if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientMsgId))
+          return send(res, 400, { error: 'clientMsgId tidak valid' })
+        const dup = tasks.find((t) => t.clientMsgId === clientMsgId)
+        if (dup) {
+          if (dup.lane !== lane || dup.mode !== mode)
+            return send(res, 409, { error: 'clientMsgId sudah dipakai tugas lane/mode lain' })
+          return send(res, 200, { ...pubTask(dup), deduped: true })
+        }
+      }
       let attachment = null
       if (image) {
         try { attachment = saveImage(image) } catch (e) { return send(res, 500, { error: 'gagal menyimpan foto di gateway: ' + e.message }) }
       }
-      const task = createTask(lane, prompt, mode, model, models, sessionId ? { sessionId } : null, attachment)
+      const task = createTask(lane, prompt, mode, model, models,
+        { ...(sessionId ? { sessionId } : {}), ...(clientMsgId ? { clientMsgId } : {}) }, attachment)
       send(res, 202, pubTask(task))
     })
     return
