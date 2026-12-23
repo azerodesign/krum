@@ -1311,14 +1311,24 @@ class AppState(private val context: Context) {
                 checkGateway()
                 return
             }
-            if (++rounds > 320) {
+            if (++rounds > 345) {
                 main.post {
                     task.status = "masih jalan di gateway"
                     memberStatus[memberIdx] = "siap"; running = false; saveTasks()
                 }
                 return
             }
-            Thread.sleep(3000)
+            // v1.8.3 polling adaptif: 1 detik untuk 10 putaran pertama
+            // (hasil cepat kerasa langsung), lalu 2 detik, dan 3 detik
+            // setelah tugas jalan >2 menit (putaran ke-66+, hemat
+            // baterai/data). Batas 345 putaran = total tidur
+            // 10x1 + 55x2 + 280x3 = 960 detik, pantau tetap ~16 menit
+            // sama seperti v1.8.2 (320x3 detik).
+            Thread.sleep(when {
+                rounds <= 10 -> 1000L
+                rounds <= 65 -> 2000L
+                else -> 3000L
+            })
         }
     }
 
@@ -1330,8 +1340,8 @@ class AppState(private val context: Context) {
         val seenPermissions = mutableSetOf<String>()
         var idleRounds = 0
         try {
-            for (round in 0 until 200) {
-                Thread.sleep(3000)
+            for (round in 0 until 400) {
+                Thread.sleep(if (round < 40) 1500L else 3000L)
                 val status = try { client.sessionStatus()[sessionId] ?: "idle" } catch (_: Exception) { "busy" }
                 val msgs = try { client.messages(sessionId) } catch (_: Exception) { emptyList() }
                 val assistant = msgs.lastOrNull { it.role == "assistant" }
