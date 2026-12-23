@@ -13,6 +13,18 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+> **Status v1.8.2: notifikasi kerja tim + polling tahan putus** —
+> foreground service polling status tugas gateway tiap 15 detik
+> (setelah pairing): notifikasi ongoing menunjukkan siapa yang lagi
+> kerja (Muse ketua / jcode / opencode / tim) + tahap terakhirnya,
+> dan notifikasi terpisah muncul sekali saat tugas selesai/gagal
+> (tap membuka tab Sesi). Izin notifikasi Android 13+ diminta lagi
+> sekali buat fitur ini. Kode pairing sekarang bisa diminta dari bot
+> WA: owner ketik `.kodekrum` (owner-only; di grup kode dikirim via
+> DM, tidak tampil di grup). Polling tugas di dalam app juga tahan
+> putus jaringan sesaat: error jaringan tidak lagi menandai tugas
+> gagal, app menyambung lagi otomatis (tugas tetap jalan di gateway).
+>
 > **Status v1.8.1: fix crash v1.8.0 (app tidak bisa dibuka)** —
 > APK v1.8.0 dibangun manual dan kehilangan resource non-class
 > library (`META-INF/services` coroutines `MainDispatcherFactory`
@@ -53,7 +65,7 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ## Download
 
-APK v1.8.1 (fix crash v1.8.0; Usulan Update tim approve/reject di app + attachment foto di basis orange/obsidian): **[krum-v1.8.1.apk](https://github.com/azerodesign/krum/releases/download/v1.8.1/krum-v1.8.1.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa)
+APK v1.8.2 (notifikasi kerja tim: ongoing siapa kerja + tahap, selesai/gagal; kode pairing via `.kodekrum` di bot WA; polling tahan putus jaringan): **[krum-v1.8.2.apk](https://github.com/azerodesign/krum/releases/download/v1.8.2/krum-v1.8.2.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
@@ -80,6 +92,16 @@ Dua mode perintah:
 
 ## Fitur
 
+- **Notifikasi kerja tim (v1.8.2)** — setelah pairing, foreground
+  service memantau `GET /sessions` gateway tiap 15 detik: notifikasi
+  ongoing (prioritas rendah) berisi anggota yang lagi kerja + tahap
+  terakhirnya (standby kalau tidak ada), notifikasi selesai/gagal
+  sekali per tugas (termasuk yang selesai saat service sempat mati;
+  riwayat lama tidak di-spam), tap membuka app/tab Sesi. Service
+  berhenti sendiri kalau pairing dicabut; membuka app menghidupkan
+  lagi pemantauan. Kode pairing: owner ketik `.kodekrum [menit]` ke
+  bot WA (owner-only, kode 6 angka berlaku default 10 menit sekali
+  pakai; di grup kode dikirim DM ke owner).
 - **Usulan Update tim (v1.8.0)** — alur self-update tim di dalam
   app: **Minta usulan update** mengirim tugas audit ke Muse ketua
   (delegasi pengecekan jcode/opencode), ketua balas format
