@@ -16,9 +16,9 @@ import org.json.JSONObject
 /**
  * Notifikasi kerja tim (v1.8.2, polling adaptif v1.8.3): foreground
  * service (tipe dataSync) yang polling status tugas gateway
- * (GET /sessions) tiap 8 detik saat ada sesi running/queued dan
- * 20 detik saat standby (error gateway: coba lagi 30 detik) selama
- * app sudah pairing, supaya owner tahu dari notifikasi Android
+ * (GET /sessions) tiap 5 detik saat ada tugas jalan, 25 detik saat
+ * standby (error: 30 detik)
+ * selama app sudah pairing, supaya owner tahu dari notifikasi Android
  * siapa (Muse ketua / jcode / opencode) lagi kerja + tahapnya, tanpa
  * harus membuka app.
  *
@@ -44,6 +44,12 @@ class TeamWatchService : Service() {
 
     @Volatile private var running = false
     private var thread: Thread? = null
+    // v1.8.3: jeda poll berikutnya (adaptif) + cache klien/token +
+    // teks notifikasi terakhir (tidak notify ulang kalau sama).
+    @Volatile private var nextPollMs = POLL_IDLE_MS
+    @Volatile private var cachedClient: KrumGatewayClient? = null
+    @Volatile private var cachedAddr: String = ""
+    private var lastOngoingKey: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,6 +60,9 @@ class TeamWatchService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Start ulang = pairing/token mungkin baru: buang cache klien
+        // biar poll berikutnya baca token terbaru sekali.
+        cachedClient = null; cachedAddr = ""
         if (!running) {
             running = true
             thread = Thread({ pollLoop() }, "krum-team-watch").apply { isDaemon = true; start() }
@@ -77,44 +86,51 @@ class TeamWatchService : Service() {
 
     private fun pollLoop() {
         while (running) {
-            val delayMs = try {
+            val ok = try {
                 pollOnce()
             } catch (_: Exception) {
-                POLL_ERROR_MS
+                false
             }
             if (!running) break
             try {
-                Thread.sleep(delayMs)
+                Thread.sleep(if (ok) nextPollMs else POLL_ERROR_MS)
             } catch (_: InterruptedException) {
                 break
             }
         }
     }
 
-    /** Jeda sebelum poll berikutnya (adaptif, lihat POLL_*_MS). */
-    private fun pollOnce(): Long {
+    /** true = poll berhasil (atau service memang harus berhenti). */
+    private fun pollOnce(): Boolean {
         val prefs = getSharedPreferences("krum", Context.MODE_PRIVATE)
-        val token = TokenStore.read(this, "gateway")
         val addr = prefs.getString("gateway_addr", "") ?: ""
-        if (token.isBlank() || addr.isBlank()) {
+        // Klien di-cache per alamat (token tidak didekripsi tiap poll);
+        // cache dibuang di onStartCommand + saat alamat berubah.
+        val client = cachedClient?.takeIf { cachedAddr == addr } ?: run {
+            val token = TokenStore.read(this, "gateway")
+            if (token.isBlank() || addr.isBlank()) null
+            else KrumGatewayClient(addr, token).also {
+                cachedClient = it; cachedAddr = addr
+            }
+        }
+        if (client == null) {
             // Pairing dicabut / belum pairing: berhenti, jangan polling kosong.
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             running = false
-            return POLL_STANDBY_MS // tidak dipakai: loop berhenti
+            return true
         }
         val sessions = try {
-            KrumGatewayClient(addr, token).sessions()
+            client.sessions()
         } catch (_: Exception) {
             notifyOngoing("Tidak bisa hubungi gateway — dicoba lagi otomatis.", standby = true)
-            return POLL_ERROR_MS
+            return false
         }
-        val working = handleSessions(sessions)
-        return if (working) POLL_ACTIVE_MS else POLL_STANDBY_MS
+        handleSessions(sessions)
+        return true
     }
 
-    /** true kalau ada sesi running/queued (poll berikutnya lebih rapat). */
-    private fun handleSessions(sessions: List<GwSession>): Boolean {
+    private fun handleSessions(sessions: List<GwSession>) {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val seeded = prefs.getBoolean(KEY_SEEDED, false)
         val lastPollTs = prefs.getLong(KEY_LAST_POLL, 0L)
@@ -142,6 +158,8 @@ class TeamWatchService : Service() {
         }
 
         val working = sessions.filter { it.status == "running" || it.status == "queued" }
+        // Adaptif: rapat saat ada yang kerja, longgar saat standby.
+        nextPollMs = if (working.isEmpty()) POLL_IDLE_MS else POLL_ACTIVE_MS
         if (working.isEmpty()) {
             notifyOngoing("Tim standby — notifikasi muncul saat ada yang kerja.", standby = true)
         } else {
@@ -169,7 +187,6 @@ class TeamWatchService : Service() {
             .putString(KEY_STATUSES, next.toString())
             .putStringSet(KEY_NOTIFIED, keepNotified)
             .apply()
-        return working.isNotEmpty()
     }
 
     private fun laneLabel(lane: String, mode: String): String = when {
@@ -208,6 +225,9 @@ class TeamWatchService : Service() {
     }
 
     private fun notifyOngoing(text: String, standby: Boolean, title: String = "Krum — tim") {
+        val key = "$standby|$title|$text"
+        if (key == lastOngoingKey) return // sama persis: jangan notify ulang
+        lastOngoingKey = key
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         runCatching { nm.notify(NOTIF_ONGOING, ongoingNotification(text, standby, title)) }
     }
@@ -234,10 +254,8 @@ class TeamWatchService : Service() {
         private const val CHANNEL_WORK = "krum_team_work"
         private const val CHANNEL_DONE = "krum_team_done"
         private const val NOTIF_ONGOING = 2001
-        // v1.8.3 polling adaptif: rapat saat ada yang kerja (notifikasi
-        // selesai lebih cepat), longgar saat standby (hemat baterai).
-        private const val POLL_ACTIVE_MS = 8_000L
-        private const val POLL_STANDBY_MS = 20_000L
+        private const val POLL_ACTIVE_MS = 5_000L
+        private const val POLL_IDLE_MS = 25_000L
         private const val POLL_ERROR_MS = 30_000L
         private const val PREFS = "krum_team_watch"
         private const val KEY_SEEDED = "seeded"
