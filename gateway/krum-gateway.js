@@ -520,7 +520,10 @@ function laneStatus() {
       detail: !alive ? 'pipa VM putus (bridge-ssh mati?)'
         : cur ? 'kerja: ' + snip(cur.prompt, 90) : detail,
       // Presence (v1.6.0): siapa lagi kerja apa, sejak kapan, hasil terakhir.
-      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt, sessionId: cur.sessionId || null, status: cur.status } : null,
+      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt, sessionId: cur.sessionId || null, status: cur.status, updatedAt: cur.updatedAt || cur.createdAt || 0 } : null,
+      // v1.8.6: update terakhir lane dari updatedAt tugas nyata
+      // (jalan/antre/terakhir), buat label status app. 0 = belum ada.
+      updatedAt: Math.max(cur?.updatedAt || 0, last?.updatedAt || 0),
       queued: queuedTasks(lane).length,
       queuedTasks: queuedTasks(lane).slice(0, 10).map((t, i) => ({
         id: t.id, prompt: snip(t.prompt, 120), mode: t.mode,

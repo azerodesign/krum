@@ -23,9 +23,23 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 > TERKIRIM) + rekonsiliasi dedupe langkah/task saat ack & steps
 > gateway balik + `clientMsgId` (gateway dedupe POST ulang id sama,
 > antrean gateway nyata dari `GET /status` queued/queuedTasks,
-> Stop = `POST /lane/:lane/stop`). Identitas orange/obsidian +
-> attachment foto tidak berubah. Gateway ikut draft v1.8.6
-> (belum dideploy ke VPS — deploy = keputusan owner).
+> Stop = `POST /lane/:lane/stop`). Scope kedua v1.8.6 (usulan
+> owner, di-approve): checkpoint collapse jadi tombol kecil
+> "Lihat checkpoint" yang selalu ada selama checkpoint relevan
+> (auto-collapse saat scroll/mengetik, aksi tetap tampil);
+> navigasi chat cepat (tombol lompat ke pesan terbaru muncul
+> saat jauh dari bawah + indikator pesan baru, posisi scroll
+> dipertahankan per sesi/lane, pesan baru tidak memaksa
+> auto-scroll saat baca riwayat); label status agent satu
+> pemetaan Bekerja/Menunggu/Berhasil/Gagal (+Dibatalkan) di
+> semua lane/layar dengan waktu update dari `updatedAt` nyata
+> (gateway `/status` kini mengekspos `updatedAt` lane, app
+> fallback ke updatedAt sesi/task buat gateway lama); draft
+> prompt persisten per sesi/lane (simpan debounce, pulih saat
+> kembali/app restart, dihapus hanya setelah kirim ter-ack
+> sukses — antre lokal belum dihitung sukses). Identitas
+> orange/obsidian + attachment foto tidak berubah. Gateway ikut
+> draft v1.8.6 (belum dideploy ke VPS — deploy = keputusan owner).
 
 > **Status v1.8.5: Checkpoint & pemulihan otomatis sesi agent** —
 > usulan tim (spec jcode) yang diapprove owner ("approve gas"),

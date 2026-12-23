@@ -56,6 +56,10 @@ data class GwLane(
     // (bukan tebakan lokal). Gateway lama: kosong/0, UI jujur.
     val queued: Int = 0, val queuedTasks: List<GwQueuedTask> = emptyList(),
     val currentTaskId: String = "", val currentStatus: String = "",
+    // Update terakhir lane dari updatedAt tugas gateway nyata
+    // (current/last); gateway lama tanpa field ini = 0, UI fallback
+    // ke updatedAt sesi/task, tidak mengarang waktu.
+    val updatedAt: Long = 0,
 )
 data class GwHandoff(
     val id: String, val from: String, val to: String, val prompt: String,
@@ -254,6 +258,11 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
                 queuedTasks = queuedTasks,
                 currentTaskId = cur?.optString("id") ?: "",
                 currentStatus = cur?.optString("status") ?: "",
+                updatedAt = maxOf(
+                    o.optLong("updatedAt"),
+                    cur?.optLong("updatedAt") ?: 0,
+                    last?.optLong("ts") ?: 0,
+                ),
             )
         }
         if (out.isEmpty()) throw GatewayException("Gateway tidak melaporkan lane apa pun.")
