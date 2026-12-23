@@ -60,11 +60,13 @@ class OpencodeClient(rawAddress: String, private val token: String) {
         } catch (e: Exception) {
             throw OpencodeException("Alamat tidak valid: ${e.message}")
         }
+        val bodyBytes = jsonBody?.toString()?.toByteArray(Charsets.UTF_8)
         try {
             conn.requestMethod = method
-            conn.connectTimeout = 10_000
+            conn.connectTimeout = 8_000
             conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Connection", "keep-alive") // v1.8.3
             if (token.isNotBlank()) {
                 val user: String
                 val pass: String
@@ -74,10 +76,10 @@ class OpencodeClient(rawAddress: String, private val token: String) {
                 val cred = Base64.encodeToString("$user:$pass".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
                 conn.setRequestProperty("Authorization", "Basic $cred")
             }
-            if (jsonBody != null) {
+            if (bodyBytes != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
-                conn.outputStream.use { it.write(jsonBody.toString().toByteArray(Charsets.UTF_8)) }
+                conn.outputStream.use { it.write(bodyBytes) }
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -97,9 +99,9 @@ class OpencodeClient(rawAddress: String, private val token: String) {
         } catch (e: Exception) {
             // Pesan jujur tanpa token: jenis gagal + sebab jaringan.
             throw OpencodeException("Tidak bisa menghubungi server opencode (${e.javaClass.simpleName}: ${e.message ?: "tanpa detail"}). Cek alamat, server jalan, dan jalur jaringan (Tailscale/tunnel).")
-        } finally {
-            conn.disconnect()
         }
+        // Tanpa disconnect(): koneksi kembali ke pool keep-alive
+        // buat polling berikutnya (body dibaca tuntas, v1.8.3).
     }
 
     /** GET /global/health -> versi server. Bukti koneksi + auth asli. */
