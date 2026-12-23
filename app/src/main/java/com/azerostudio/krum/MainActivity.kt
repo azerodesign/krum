@@ -1403,6 +1403,12 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
+    // Photo picker didaftarkan di root (komposisi awal onCreate).
+    // Di TaskScreen dia baru terdaftar saat tab Tugas pertama dibuka
+    // (activity sudah RESUMED) -> IllegalStateException, app crash.
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) state.attachImage(uri) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33) {
             val prefs = notifContext.getSharedPreferences("krum", Context.MODE_PRIVATE)
@@ -1509,7 +1515,11 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
             Box(Modifier.fillMaxSize()) {
                 when (state.screen) {
                     Screen.TEAM -> TeamScreen(state)
-                    Screen.TASK -> TaskScreen(state)
+                    Screen.TASK -> TaskScreen(state) {
+                        photoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
                     Screen.SESSIONS -> SessionsScreen(state)
                     Screen.DIFF -> DiffScreen(state)
                     Screen.PAIRING -> PairingScreen(state)
@@ -2267,16 +2277,11 @@ private fun modeMember(m: Mode): Member = when (m) {
 }
 
 @Composable
-fun TaskScreen(state: AppState) {
+fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var copiedKey by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var composerFocused by remember { mutableStateOf(false) }
-    // Photo picker sistem: tanpa izin galeri luas, app hanya
-    // menerima URI foto yang dipilih owner.
-    val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) state.attachImage(uri) }
     var tick by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.running) {
         while (state.running) { tick = System.currentTimeMillis(); delay(1000) }
@@ -2739,11 +2744,7 @@ fun TaskScreen(state: AppState) {
                         Box(
                             Modifier.size(40.dp).clip(CircleShape)
                                 .background(if (state.pendingImage != null) Ember.copy(alpha = 0.25f) else Surface3)
-                                .clickable {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
+                                .clickable { onPickPhoto() },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
