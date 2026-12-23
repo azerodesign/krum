@@ -669,7 +669,9 @@ function krumContext(lane, mode, models) {
     'Krum = app Android owner Wildan buat mengendalikan tim coding agent dari HP. ' +
     'Perintah ini dari Wildan lewat app Krum (BUKAN WhatsApp); jawabanmu tampil di app. ' +
     'Tim: Muse ketua (mecah tugas, delegasi, verifikasi, laporan), jcode + opencode ' +
-    'anggota (implementasi/pengecekan), maskot Kumi. Ditanya soal Krum/peranmu: jawab ' +
+    'anggota (implementasi/pengecekan), maskot Kumi. Mention @ di perintah owner ' +
+    '(v1.8.8): @Muse/@jcode/@opencode = tugas diarahkan app ke lane itu, @tim/@semua = ' +
+    'tim penuh Muse koordinasi, @kumi = penanda maskot saja. Ditanya soal Krum/peranmu: jawab ' +
     'dari konteks ini, jangan bilang tidak tahu.\n' + role + '\n' +
     'Laporan: ringkas, Bahasa Indonesia, hasil nyata + bukti verifikasi (file/commit/CI/' +
     'versi bila ada) + risiko/sisa kerja. Gagal = bilang gagal + sebabnya, jangan pura-pura selesai.\n' +
@@ -968,6 +970,7 @@ saveProposals()
 // (tasks.json) + tugas verifikasi Muse; tidak ada status karangan.
 const DEV_KINDS = ['fitur', 'fix', 'update']
 const DEV_CHANGELOG = [
+  { version: '1.8.8', notes: 'DRAFT (belum rilis publik): animasi smooth+interaktif (transisi spring, stagger chat, press scale, blob tap squash+label, panel expand animasi, reduce-motion dihormati), mention @ di composer (daftar Muse/jcode/opencode/Kumi/tim, highlight draft+bubble, routing nyata ke lane tujuan via mode existing, @tim/@semua ke tim penuh, @kumi visual), logo launcher squircle glossy orange-obsidian monogram K + knob Kumi + monochrome, diff terstruktur gateway di tab Diff.' },
   { version: '1.8.6', notes: 'DRAFT (belum rilis publik): panel checkpoint riwayat buka-tutup default ringkas + label perlu tindakan, antrean per lane jelas (lokal + gateway, posisi antre) dengan Stop per lane, ack lokal instan + dedupe clientMsgId, gateway menolak usulan versi sama yang masih pending/kerja.' },
   { version: '1.8.5', notes: 'Checkpoint & pemulihan sesi lengkap (usulan tim diapprove owner): kartu checkpoint progres + error terakhir + ringkasan sebelum lanjut, aksi Lanjutkan dari checkpoint (agent verifikasi ringkasan dulu) / Ulangi / Batalkan via POST /task/:id/resume anti dobel 409, fase checkpoint terstruktur persisten di gateway.' },
   { version: '1.8.4', notes: 'Sesi + antrean per lane terpisah (chat jcode tidak lagi antre ke Muse), tombol Stop per lane, new session per lane (sesi lama tetap di tab Sesi), delegasi wajib ketua Muse, checkpoint tugas persisten lanjut dipantau saat app dibuka lagi.' },

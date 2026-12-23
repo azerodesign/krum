@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Krum v1.8.8 mark 24dp: siluet K + knob, satu warna (tint caller). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFF" android:pathData="M8.88889,7.11111 L10.5556,7.11111 L10.5556,16.8889 L8.88889,16.8889 Z M10.4444,12.4444 L14.4444,7.11111 L16.2222,7.11111 L11.7778,13.1111 Z M11.7778,12.6667 L16,16.8889 L14.2222,16.8889 L10.6667,13.5556 Z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M8.2,6.7 L10.4,6.7 L10.4,17.3 L8.2,17.3 Z M10,12.9 L14.2,6.7 L16.4,6.7 L12,13.3 Z M11.6,12 L16,17.3 L13.6,17.3 L10,13.8 Z M15.2,5.4 a1.0,1.0 0 1,0 0.001,0 Z"/>
 </vector>

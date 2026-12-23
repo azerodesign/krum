@@ -1,6 +1,33 @@
 package com.azerostudio.krum
 
+import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -45,6 +72,11 @@ import androidx.compose.ui.unit.dp
  *
  * working=true: blob "bernapas" pelan (squash + bob halus) selama lane
  * kerja; diam total saat idle biar tidak boros baterai / berisik.
+ *
+ * v1.8.8 interaktif: interactive=true -> tap = squash spring sekali
+ * (bukan loop) + label nama/peran muncul sebentar di atas blob.
+ * Reduce-motion sistem (animator duration scale 0) dihormati: squash
+ * dan napas kerja dimatikan, label tetap tampil.
  */
 
 private enum class BlobShape { DOME, WIDE, SQUARE, ROUND }
@@ -85,41 +117,129 @@ private fun blobSpec(id: String): BlobSpec = when (id.lowercase()) {
 /** Warna aksen blob per agent (buat teks/chip yang harus cocok avatar). */
 fun blobColor(id: String): Color = blobSpec(id).base
 
+/** Reduce-motion sistem: animator duration scale 0 = animasi mati. */
 @Composable
-fun AgentBlob(id: String, size: Dp, working: Boolean = false, modifier: Modifier = Modifier) {
+fun rememberReduceMotion(): Boolean {
+    val ctx = LocalContext.current
+    return remember(ctx) {
+        runCatching {
+            Settings.Global.getFloat(
+                ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+}
+
+/**
+ * Bungkus blob interaktif v1.8.8: tap -> squash spring sekali +
+ * label melayang sebentar. Tanpa interactive, nol overhead animasi.
+ */
+@Composable
+private fun InteractiveBlob(
+    label: String,
+    interactive: Boolean,
+    modifier: Modifier,
+    content: @Composable (Modifier) -> Unit,
+) {
+    if (!interactive) { content(modifier); return }
+    val reduce = rememberReduceMotion()
+    val scope = rememberCoroutineScope()
+    val squash = remember { Animatable(0f) }
+    var showLabel by remember { mutableStateOf(false) }
+    Box(modifier, contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
+        content(
+            Modifier
+                .graphicsLayer {
+                    // squash 0..1: melebar + memendek, pivot dasar blob.
+                    scaleX = 1f + squash.value * 0.14f
+                    scaleY = 1f - squash.value * 0.16f
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    showLabel = true
+                    scope.launch {
+                        if (!reduce) {
+                            squash.animateTo(1f, spring(stiffness = Spring.StiffnessHigh))
+                            squash.animateTo(
+                                0f,
+                                spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            )
+                        }
+                        delay(1400)
+                        showLabel = false
+                    }
+                },
+        )
+        AnimatedVisibility(
+            visible = showLabel,
+            enter = fadeIn() + scaleIn(initialScale = 0.8f),
+            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            modifier = Modifier.offset(y = (-6).dp),
+        ) {
+            Text(
+                label, color = Color(0xFFF7F0E8), fontSize = 10.sp,
+                fontWeight = FontWeight.Bold, maxLines = 1,
+                modifier = Modifier
+                    .background(Color(0xFF26201B), RoundedCornerShape(50))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun AgentBlob(
+    id: String, size: Dp, working: Boolean = false, modifier: Modifier = Modifier,
+    interactive: Boolean = false, label: String? = null,
+) {
     val spec = blobSpec(id)
     val desc = "Avatar ${spec.label}"
-    if (working) {
-        val transition = rememberInfiniteTransition(label = "blob-${spec.label}")
-        val phase by transition.animateFloat(
-            initialValue = 0f, targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-            label = "blobPhase",
-        )
-        Canvas(
-            modifier.size(size).semantics { contentDescription = desc },
-        ) { drawBlob(spec, phase) }
-    } else {
-        Canvas(
-            modifier.size(size).semantics { contentDescription = desc },
-        ) { drawBlob(spec, 0.5f) }
+    val reduce = rememberReduceMotion()
+    InteractiveBlob(label ?: spec.label, interactive, modifier) { m ->
+        if (working && !reduce) {
+            val transition = rememberInfiniteTransition(label = "blob-${spec.label}")
+            val phase by transition.animateFloat(
+                initialValue = 0f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                label = "blobPhase",
+            )
+            Canvas(
+                m.size(size).semantics { contentDescription = desc },
+            ) { drawBlob(spec, phase) }
+        } else {
+            Canvas(
+                m.size(size).semantics { contentDescription = desc },
+            ) { drawBlob(spec, 0.5f) }
+        }
     }
 }
 
 /** Avatar mode Tim penuh: trio blob, Muse ketua di depan tengah. */
 @Composable
-fun TeamBlob(size: Dp, working: Boolean = false, modifier: Modifier = Modifier) {
+fun TeamBlob(
+    size: Dp, working: Boolean = false, modifier: Modifier = Modifier,
+    interactive: Boolean = false, label: String? = null,
+) {
     val desc = "Avatar Tim Krum"
-    if (working) {
-        val transition = rememberInfiniteTransition(label = "blob-tim")
-        val phase by transition.animateFloat(
-            initialValue = 0f, targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-            label = "blobTimPhase",
-        )
-        Canvas(modifier.size(size).semantics { contentDescription = desc }) { drawTeamBlob(phase) }
-    } else {
-        Canvas(modifier.size(size).semantics { contentDescription = desc }) { drawTeamBlob(0.5f) }
+    val reduce = rememberReduceMotion()
+    InteractiveBlob(label ?: "Tim Krum · Muse ketua", interactive, modifier) { m ->
+        if (working && !reduce) {
+            val transition = rememberInfiniteTransition(label = "blob-tim")
+            val phase by transition.animateFloat(
+                initialValue = 0f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                label = "blobTimPhase",
+            )
+            Canvas(m.size(size).semantics { contentDescription = desc }) { drawTeamBlob(phase) }
+        } else {
+            Canvas(m.size(size).semantics { contentDescription = desc }) { drawTeamBlob(0.5f) }
+        }
     }
 }
 

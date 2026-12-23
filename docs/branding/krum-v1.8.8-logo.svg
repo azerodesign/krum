@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="560" viewBox="0 0 920 560">
+  <defs>
+    <g id="krum-icon">
+      <rect width="108" height="108" fill="#0B0908"/>
+      <circle cx="54" cy="52" r="46" fill="#C75B12" opacity="0.22"/>
+      <circle cx="54" cy="52" r="34" fill="#C75B12" opacity="0.16"/>
+      <circle cx="54" cy="52" r="22" fill="#E07A2F" opacity="0.12"/>
+      <rect x="11" y="11" width="86" height="86" rx="25" fill="#171210" opacity="0.70" stroke="#3A2C22" stroke-width="1.5"/>
+      <path d="M14,44 L58,12 L84,12 L30,58 L14,58 Z" fill="#FFFFFF" opacity="0.07"/>
+      <path d="M14,64 L74,12 L88,12 L26,72 L14,72 Z" fill="#FFFFFF" opacity="0.05"/>
+      <path d="M38,86 L70,86" fill="none" stroke="#E07A2F" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="86" cy="25.6" r="1.6" fill="#D9B380" opacity="0.8"/>
+      <circle cx="92" cy="33.1" r="1.1" fill="#D9B380" opacity="0.55"/>
+      <path d="M38.5,32 L48.5,32 L48.5,80 L38.5,80 Z M47.5,60 L66.5,32 L76.5,32 L56.5,62 Z M54.5,56 L74.5,80 L63.5,80 L47.5,64 Z" fill="#000" opacity="0.35"/>
+      <rect x="37" y="30" width="10" height="48" rx="5" fill="#F7F0E8"/>
+      <path d="M45,58 L64,30 L74,30 L54,60 Z" fill="#E07A2F"/>
+      <path d="M45,58 L64,30 L69,30 L49.5,58.5 Z" fill="#F2A65A" opacity="0.85"/>
+      <path d="M52,54 L72,78 L61,78 L45,62 Z" fill="#F7F0E8"/>
+      <circle cx="68.5" cy="29" r="4.5" fill="#F08A3C"/>
+      <circle cx="66.8" cy="27.7" r="1.3" fill="#FFF" opacity="0.85"/>
+      <circle cx="67.1" cy="29.5" r="0.8" fill="#FFF"/>
+      <circle cx="69.9" cy="29.5" r="0.8" fill="#FFF"/>
+    </g>
+    <g id="krum-mono">
+      <path d="M37,30 L47,30 L47,78 L37,78 Z M45,58 L64,30 L74,30 L54,60 Z M52,54 L72,78 L61,78 L45,62 Z" fill="#FFF"/>
+      <circle cx="68.5" cy="29" r="4.5" fill="#FFF"/>
+    </g>
+    <clipPath id="squircle"><rect width="108" height="108" rx="26"/></clipPath>
+    <clipPath id="circle-mask"><circle cx="54" cy="54" r="54"/></clipPath>
+  </defs>
+  <rect width="920" height="560" fill="#0B0908"/>
+  <text x="48" y="66" font-family="sans-serif" font-size="30" font-weight="bold" fill="#F7F0E8">Krum v1.8.8 — logo</text>
+  <text x="48" y="94" font-family="sans-serif" font-size="16" fill="#B8A99A">Squircle glossy orange-obsidian · monogram K · knob blob Kumi</text>
+  <g transform="translate(48,124) scale(3.1)"><g clip-path="url(#squircle)"><use href="#krum-icon"/></g></g>
+  <g transform="translate(430,124) scale(3.1)"><g clip-path="url(#circle-mask)"><use href="#krum-icon"/></g></g>
+  <rect x="790" y="124" width="82" height="82" rx="20" fill="#C75B12"/>
+  <g transform="translate(790,124) scale(0.759)"><use href="#krum-mono"/></g>
+  <text x="790" y="232" font-family="sans-serif" font-size="13" fill="#B8A99A">monochrome</text>
+  <use href="#krum-icon" transform="translate(48,492) scale(0.444)"/>
+  <use href="#krum-icon" transform="translate(112,492) scale(0.222)"/>
+  <use href="#krum-icon" transform="translate(150,492) scale(0.148)"/>
+  <text x="190" y="520" font-family="sans-serif" font-size="14" fill="#B8A99A">48 / 24 / 16 px — K + knob tetap kebaca</text>
+</svg>

@@ -13,7 +13,41 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
-"> **Status v1.8.7: dirilis** (tag v1.8.7, versionCode 16, atas
+"> **Status v1.8.8: DRAFT, belum rilis** (versionCode 17; jangan
+> push/rilis tanpa perintah owner) — tiga upgrade owner:
+> (1) **animasi smooth + interaktif**: transisi layar/tab spring+fade
+> searah urutan tab, item chat masuk stagger ringan sekali per item,
+> tombol/chip/pill press scale, blob agent interaktif (tap = squash
+> spring + label nama/peran sebentar), panel checkpoint + trace
+> expand/collapse animasi dengan chevron berputar, ikon tab terpilih
+> membesar halus. Reduce-motion sistem (animator scale 0) dihormati;
+> tidak ada loop animasi baru — napas blob hanya saat lane kerja.
+> (2) **mention @** di composer: ketik `@` muncul daftar Muse
+> (ketua), jcode, opencode, Kumi, tim/semua; pilih menyisip `@nama`
+> dengan highlight di draft + chip mention aktif (tap chip = cabut);
+> bubble terkirim men-highlight mention. Routing **nyata** lewat
+> jalur mode/lane existing: `@jcode`/`@opencode`/`@Muse`
+> mengarahkan tugas ke lane itu (mode UI ikut pindah, ada catatan
+> lane), `@tim`/`@semua` atau beberapa lane sekaligus ke Tim penuh,
+> `@kumi` penanda visual saja (maskot, mode aktif tetap). Teks
+> `@nama` ikut terkirim apa adanya dan konteks gateway menjelaskan
+> semantiknya ke agent. Foto + mention lane anggota ditolak jujur
+> (foto tetap hanya Tim/Muse).
+> (3) **logo upgrade**: launcher squircle glossy orange-obsidian
+> (glow ember berlapis, panel hairline, gloss diagonal, underline
+> ember), monogram K stem+leg ivory arm ember dua nada + knob blob
+> Kumi bermata putih di ujung arm; monochrome siluet sama buat
+> themed icon; `ic_krum_logo`/`ic_krum_mark` diselaraskan; legacy
+> `mipmap-xxxhdpi/ic_launcher.png` digenerate ulang. Semua pure
+> vector (selain legacy PNG), preview
+> `docs/branding/krum-v1.8.8-logo-preview.png` (sumber SVG di
+> sebelahnya) sudah dirender sharp dan dilihat, termasuk 48/24/16px.
+> Basis v1.8.7 avatar blob + diff terstruktur gateway v1.8.8 yang
+> sudah ada di folder ini dipertahankan; identitas orange/obsidian,
+> signing stabil, attachment foto tidak berubah. Belum dites di HP
+> fisik, belum di-build APK.
+>
+> **Status v1.8.7: dirilis** (tag v1.8.7, versionCode 16, atas
 > perintah owner — avatar blob per agent yang sempat belum jadi
 > update) — tiap agent punya blob lembut glowing sendiri, beda
 > bentuk+warna+ekspresi, mata putih simpel: **Muse** kubah

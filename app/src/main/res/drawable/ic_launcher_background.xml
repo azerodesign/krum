@@ -1,6 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Krum v1.8.8: latar launcher squircle glossy orange-obsidian.
+     Pure vector: obsidian + glow ember berlapis (simulasi radial),
+     panel squircle hairline, gloss diagonal tipis, rim ember bawah. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
     <path android:fillColor="#0B0908" android:pathData="M0,0 L108,0 L108,108 L0,108 Z"/>
+    <path android:fillColor="#C75B12" android:fillAlpha="0.22"
+        android:pathData="M54,6 a46,46 0 1,0 0.001,0 Z"/>
+    <path android:fillColor="#C75B12" android:fillAlpha="0.16"
+        android:pathData="M54,18 a34,34 0 1,0 0.001,0 Z"/>
+    <path android:fillColor="#E07A2F" android:fillAlpha="0.12"
+        android:pathData="M54,30 a22,22 0 1,0 0.001,0 Z"/>
+    <path android:fillColor="#171210" android:fillAlpha="0.70"
+        android:strokeColor="#3A2C22" android:strokeWidth="1.5"
+        android:pathData="M36,11 L72,11 A25,25 0 0,1 97,36 L97,72 A25,25 0 0,1 72,97 L36,97 A25,25 0 0,1 11,72 L11,36 A25,25 0 0,1 36,11 Z"/>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.07"
+        android:pathData="M14,44 L58,12 L84,12 L30,58 L14,58 Z"/>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.05"
+        android:pathData="M14,64 L74,12 L88,12 L26,72 L14,72 Z"/>
+    <path android:strokeColor="#E07A2F" android:strokeAlpha="0.55"
+        android:strokeWidth="2" android:strokeLineCap="round"
+        android:pathData="M38,86 L70,86"/>
+    <path android:fillColor="#D9B380" android:fillAlpha="0.8"
+        android:pathData="M86,24 a1.6,1.6 0 1,0 0.001,0 Z"/>
+    <path android:fillColor="#D9B380" android:fillAlpha="0.70"
+        android:pathData="M92,32 a1.1,1.1 0 1,0 0.001,0 Z"/>
+    <path android:fillColor="#D9B380" android:fillAlpha="0.4"
+        android:pathData="M20,84 a1.2,1.2 0 1,0 0.001,0 Z"/>
 </vector>

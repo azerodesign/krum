@@ -75,7 +75,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
@@ -398,7 +398,7 @@ private val MENTION_REGEX =
 
 /** Query mention yang lagi diketik di akhir draft ("@jc" -> "jc"), null kalau tidak. */
 fun mentionQueryAtEnd(draft: String): String? =
-    Regex("(?:^|\s)@([A-Za-z]*)$").find(draft)?.groupValues?.get(1)
+    Regex("(?:^|\\s)@([A-Za-z]*)$").find(draft)?.groupValues?.get(1)
 
 /** Semua target mention valid di teks (unik, urutan kemunculan). */
 fun mentionsIn(text: String): List<MentionTarget> =
