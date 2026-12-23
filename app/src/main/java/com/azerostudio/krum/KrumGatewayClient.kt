@@ -65,11 +65,17 @@ data class GwThreadMsg(
 /** Meta /status v1.6.0: versi gateway + bukti konteks Krum disuntik ke semua lane. */
 data class GwStatus(val lanes: Map<String, GwLane>, val version: String, val krumContext: Boolean, val sharedMemory: Boolean = false)
 data class GwStep(val who: String, val text: String, val ts: Long)
+data class GwCheckpoint(
+    val phase: String = "", val updatedAt: Long = 0, val stepCount: Int = 0,
+    val lastStep: String = "", val lastError: String? = null,
+    val resumable: Boolean = false,
+)
 data class GwTask(
     val id: String, val lane: String, val mode: String, val status: String,
     val steps: List<GwStep>, val result: String?, val error: String?,
     val prompt: String = "", val createdAt: Long = 0, val updatedAt: Long = 0,
     val model: String? = null, val sessionId: String = "",
+    val checkpoint: GwCheckpoint = GwCheckpoint(), val resumedFrom: String? = null,
 )
 data class GwSession(
     val id: String, val lane: String, val title: String, val status: String,
@@ -281,6 +287,12 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
     }
 
     fun task(id: String): GwTask = parseTask(request("GET", "/task/$id"))
+
+    /** Checkpoint v1.8.5: continue (lanjut dari ringkasan checkpoint,
+     *  agent verifikasi dulu) / retry (dari awal) / cancel (batalkan).
+     *  Gateway menolak dobel 409 kalau masih ada yang jalan. */
+    fun resumeTask(id: String, action: String): GwTask =
+        parseTask(request("POST", "/task/$id/resume", JSONObject().put("action", action)))
 
     /** Sesi baru per lane/mode (v1.8.4); sesi lama tetap di daftar. */
     fun newSession(mode: String): GwSession {
@@ -506,6 +518,15 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
             createdAt = o.optLong("createdAt"), updatedAt = o.optLong("updatedAt"),
             model = o.optString("model").takeIf { it.isNotBlank() && it != "null" },
             sessionId = o.optString("sessionId").takeIf { it != "null" } ?: "",
+            checkpoint = o.optJSONObject("checkpoint")?.let { cp ->
+                GwCheckpoint(
+                    phase = cp.optString("phase"), updatedAt = cp.optLong("updatedAt"),
+                    stepCount = cp.optInt("stepCount"), lastStep = cp.optString("lastStep"),
+                    lastError = cp.optString("lastError").takeIf { it.isNotBlank() && it != "null" },
+                    resumable = cp.optBoolean("resumable", false),
+                )
+            } ?: GwCheckpoint(),
+            resumedFrom = o.optString("resumedFrom").takeIf { it.isNotBlank() && it != "null" },
         )
     }
 }
