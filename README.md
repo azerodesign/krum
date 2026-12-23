@@ -13,7 +13,26 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
-"> **Status v1.8.9: dirilis** (versionCode 18, atas perintah owner
+"> **Status v1.9.0: dirilis** (versionCode 19, atas perintah owner —
+> markdown pesan belum ada + tool UI jelek) — dua upgrade:
+> (1) **markdown asli di pesan agent**: heading, bold/italic/coret,
+> list + checkbox, quote, tabel (scroll horizontal), link tappable
+> (http/https/mailto), code block monospace berlabel bahasa +
+> tombol **Salin**, inline code, mention @ tetap ter-highlight.
+> Parser native tanpa library baru, aman teks partial/streaming
+> (fence belum tertutup tetap code block, delimiter belum lengkap
+> tampil literal, HTML tidak dieksekusi).
+> (2) **tool-use UI baru**: langkah aktivitas jadi kartu tool per
+> jenis (Terminal/Baca file/Edit file/Cari di kode/Web/Diff/
+> Delegasi/Rencana/Minta izin/Antrean) dengan ikon + nama
+> manusiawi, status **Jalan/Sukses/Gagal** beranimasi halus,
+> argumen monospace yang bisa di-expand, durasi dari timestamp
+> langkah asli, rel timeline, grup tugas jalan auto-expand
+> (bisa ditutup manual), kartu Diff nyambung tombol ke tab Diff.
+> Dark obsidian + ember hemat, tanpa gradient ngejreng. Basis
+> v1.8.9 utuh, signing stabil. Belum dites di HP fisik.
+>
+> **Status v1.8.9: dirilis** (versionCode 18, atas perintah owner
 > "gas update"; slot v1.8.8 terpakai rilis Diff/Approve asli) —
 > tiga upgrade owner:
 > (1) **animasi smooth + interaktif**: transisi layar/tab spring+fade
