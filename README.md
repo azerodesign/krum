@@ -13,6 +13,20 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+> **Status v1.8.6: DRAFT lokal (owner approve di app, BELUM rilis
+> publik/tag/merge)** — panel checkpoint riwayat buka-tutup default
+> ringkas (aksi Lanjutkan/Ulangi/Batalkan tetap selalu tampil);
+> antrean dikelompokkan per lane dengan Stop per lane yang hanya
+> menghentikan lane itu (Tim/Muse satu lane Muse); ack lokal
+> instan juga saat perintah antre (bubble tampil sekarang, task
+> yang sama lanjut saat dispatch, chip ANTRE LOKAL/MENGIRIM/
+> TERKIRIM) + rekonsiliasi dedupe langkah/task saat ack & steps
+> gateway balik + `clientMsgId` (gateway dedupe POST ulang id sama,
+> antrean gateway nyata dari `GET /status` queued/queuedTasks,
+> Stop = `POST /lane/:lane/stop`). Identitas orange/obsidian +
+> attachment foto tidak berubah. Gateway ikut draft v1.8.6
+> (belum dideploy ke VPS — deploy = keputusan owner).
+
 > **Status v1.8.5: Checkpoint & pemulihan otomatis sesi agent** —
 > usulan tim (spec jcode) yang diapprove owner ("approve gas"),
 > melengkapi checkpoint v1.8.4: tiap fase tugas jadi checkpoint
