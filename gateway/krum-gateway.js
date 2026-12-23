@@ -112,7 +112,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.8.5'
+const VERSION = '1.8.6'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -507,7 +507,11 @@ function laneStatus() {
   let pool = {}
   try { pool = JSON.parse(fs.readFileSync(F.pool, 'utf8')) } catch {}
   const agentLanes = pool.agentLanes || {}
-  const busyTask = (lane) => tasks.filter((t) => t.lane === lane && (t.status === 'running' || t.status === 'queued')).at(-1)
+  // v1.8.6: tugas jalan = yang running (bukan antrean terbaru);
+  // antrean gateway diekspos apa adanya biar app tidak menebak.
+  const busyTask = (lane) => tasks.find((t) => t.lane === lane && t.status === 'running')
+    || tasks.find((t) => t.lane === lane && t.status === 'queued')
+  const queuedTasks = (lane) => tasks.filter((t) => t.lane === lane && t.status === 'queued')
   const lastTask = (lane) => tasks.filter((t) => t.lane === lane).at(-1)
   const mk = (lane, detail) => {
     const cur = busyTask(lane); const last = lastTask(lane)
@@ -516,8 +520,12 @@ function laneStatus() {
       detail: !alive ? 'pipa VM putus (bridge-ssh mati?)'
         : cur ? 'kerja: ' + snip(cur.prompt, 90) : detail,
       // Presence (v1.6.0): siapa lagi kerja apa, sejak kapan, hasil terakhir.
-      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt, sessionId: cur.sessionId || null } : null,
-      queued: tasks.filter((t) => t.lane === lane && t.status === 'queued').length,
+      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt, sessionId: cur.sessionId || null, status: cur.status } : null,
+      queued: queuedTasks(lane).length,
+      queuedTasks: queuedTasks(lane).slice(0, 10).map((t, i) => ({
+        id: t.id, prompt: snip(t.prompt, 120), mode: t.mode,
+        position: i + 1, createdAt: t.createdAt, sessionId: t.sessionId || null,
+      })),
       lastResult: last && last !== cur ? { id: last.id, status: last.status, prompt: snip(last.prompt, 100), result: snip(last.result || last.error, 160), ts: last.updatedAt } : null,
     }
   }
@@ -753,6 +761,9 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
     parentTaskId: meta?.parentTaskId || null, handoffId: meta?.handoffId || null,
     from: meta?.from || null, devTaskId: meta?.devTaskId || null,
     resumedFrom: meta?.resumedFrom || null, checkpointAction: meta?.checkpointAction || null,
+    // v1.8.6 ack lokal + dedupe: id pesan dari app, POST /task yang
+    // diulang dengan id sama mengembalikan tugas yang sama.
+    clientMsgId: meta?.clientMsgId || null,
     checkpoint: null,
     // Meta lampiran buat app (tanpa path server); path hanya di
     // wrappedPrompt antrean Muse buat bridge-media + muse.read.
@@ -830,6 +841,24 @@ function parseProposals(text) {
   }
   return out
 }
+// Dedupe usulan (v1.8.6): usulan versi sama yang masih
+// pending/working/auditing tidak boleh masuk dua kali — owner
+// pernah dapat usulan dobel buat versi yang sama. Kunci dedupe:
+// token versi (v1.8.6 / 1.8.6) di judul+rencana, fallback judul
+// ternormalisasi. Usulan selesai/ditolak/gagal tidak menghalangi.
+const proposalVersion = (pr) => {
+  const m = ((pr.title || '') + ' ' + (pr.plan || '')).match(/\bv?(\d+\.\d+\.\d+)\b/)
+  return m ? m[1] : null
+}
+const normTitle = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+function duplicateProposal(candidate, exceptId) {
+  const ver = proposalVersion(candidate)
+  const title = normTitle(candidate.title)
+  return proposals.find((pr) => pr.id !== exceptId &&
+    ['pending', 'working', 'auditing'].includes(pr.status) &&
+    ((ver && proposalVersion(pr) === ver) ||
+      (title && normTitle(pr.title) === title))) || null
+}
 // Sinkronkan status usulan dari tugas gateway-nya (audit / pengerjaan).
 function syncProposals() {
   let dirty = false
@@ -839,8 +868,13 @@ function syncProposals() {
       if (t && t.status === 'done') {
         const parsed = parseProposals(t.result)
         const first = parsed.shift()
-        Object.assign(pr, first, { status: 'pending', updatedAt: Date.now() })
-        for (const extra of parsed) proposals.push({
+        const dupFirst = first ? duplicateProposal(first, pr.id) : null
+        if (dupFirst) {
+          Object.assign(pr, first, { status: 'rejected', updatedAt: Date.now(),
+            error: 'Duplikat: usulan versi/judul sama sudah ' + dupFirst.status +
+              ' (id ' + dupFirst.id + '), tidak dibuatkan kartu kedua.' })
+        } else Object.assign(pr, first, { status: 'pending', updatedAt: Date.now() })
+        for (const extra of parsed) if (!duplicateProposal(extra, null)) proposals.push({
           id: newProposalId(), ...extra, status: 'pending', source: 'team-audit',
           auditTaskId: pr.auditTaskId, taskId: null, result: null, error: null,
           createdAt: Date.now(), updatedAt: Date.now(), decidedAt: null,
@@ -880,6 +914,7 @@ saveProposals()
 // (tasks.json) + tugas verifikasi Muse; tidak ada status karangan.
 const DEV_KINDS = ['fitur', 'fix', 'update']
 const DEV_CHANGELOG = [
+  { version: '1.8.6', notes: 'DRAFT (belum rilis publik): panel checkpoint riwayat buka-tutup default ringkas + label perlu tindakan, antrean per lane jelas (lokal + gateway, posisi antre) dengan Stop per lane, ack lokal instan + dedupe clientMsgId, gateway menolak usulan versi sama yang masih pending/kerja.' },
   { version: '1.8.5', notes: 'Checkpoint & pemulihan sesi lengkap (usulan tim diapprove owner): kartu checkpoint progres + error terakhir + ringkasan sebelum lanjut, aksi Lanjutkan dari checkpoint (agent verifikasi ringkasan dulu) / Ulangi / Batalkan via POST /task/:id/resume anti dobel 409, fase checkpoint terstruktur persisten di gateway.' },
   { version: '1.8.4', notes: 'Sesi + antrean per lane terpisah (chat jcode tidak lagi antre ke Muse), tombol Stop per lane, new session per lane (sesi lama tetap di tab Sesi), delegasi wajib ketua Muse, checkpoint tugas persisten lanjut dipantau saat app dibuka lagi.' },
   { version: '1.8.3', notes: 'Kecepatan: polling app adaptif (1 dtk di awal tugas), notifikasi 8/20 dtk, gateway fast-path sapaan instan + poll hasil 600ms cache mtime, panel Update Tim aktif di gateway live.' },
@@ -998,6 +1033,14 @@ function send(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
   res.end(body)
 }
+// Posisi antre gateway di lane-nya (v1.8.6): 0 = jalan,
+// >=1 = posisi antre FIFO lane itu, -1 = sudah tidak antre/jalan.
+function queuePositionOf(t) {
+  if (t.status === 'running') return 0
+  if (t.status !== 'queued') return -1
+  return tasks.filter((x) => x.lane === t.lane && x.status === 'queued')
+    .findIndex((x) => x.id === t.id) + 1
+}
 const pubTask = (t) => ({
   id: t.id, lane: t.lane, mode: t.mode, prompt: t.prompt, model: t.model || null,
   models: t.models || null, status: t.status,
@@ -1005,6 +1048,7 @@ const pubTask = (t) => ({
   parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null, sessionId: t.sessionId || null,
   devTaskId: t.devTaskId || null,
   resumedFrom: t.resumedFrom || null, checkpointAction: t.checkpointAction || null,
+  clientMsgId: t.clientMsgId || null, queuePosition: queuePositionOf(t),
   checkpoint: checkpointOf(t),
   attachment: t.attachment || null,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
@@ -1072,7 +1116,7 @@ const server = http.createServer((req, res) => {
     return send(res, 200, { ok: true, version: VERSION, source: 'kurasi RawRouter gateway (diverifikasi dari opencode models + config jcode di VPS agent 2026-12-22); model custom boleh', lanes: MODELS })
   }
   if (route === '/status' && req.method === 'GET') {
-    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, devTasks: true, laneQueues: true, laneSessions: true, stopTask: true, delegationRule: true, checkpoint: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
+    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, devTasks: true, laneQueues: true, laneSessions: true, stopTask: true, delegationRule: true, checkpoint: true, localAck: true, laneQueueDetail: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
   }
   if (route === '/moli' && req.method === 'GET') {
     return send(res, 200, {
@@ -1226,6 +1270,11 @@ const server = http.createServer((req, res) => {
       let o = {}; try { o = body ? JSON.parse(body) : {} } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
       syncProposals()
       if (route === '/proposals/request') {
+        const auditing = proposals.find((x) => x.status === 'auditing')
+        if (auditing) return send(res, 409, {
+          error: 'tim lagi audit usulan (id ' + auditing.id + '), tunggu hasilnya dulu — tidak dibuatkan audit dobel',
+          proposal: pubProposal(auditing),
+        })
         if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, tim tidak bisa dihubungi sekarang' })
         const focus = snip(o.focus, 300)
         const ver = snip(o.currentVersion, 20)
@@ -1254,6 +1303,12 @@ const server = http.createServer((req, res) => {
         // Tim mengajukan usulan langsung (judul/alasan/rencana/risiko).
         const title = snip(o.title, 140)
         if (!title) return send(res, 400, { error: 'title usulan wajib' })
+        const dup = duplicateProposal({ title, plan: String(o.plan || '') }, null)
+        if (dup) return send(res, 409, {
+          error: 'usulan versi/judul sama sudah ' + dup.status + ' (id ' + dup.id +
+            '), ditolak biar tidak dobel',
+          proposal: pubProposal(dup),
+        })
         const pr = {
           id: newProposalId(), title, reason: String(o.reason || '').slice(0, 3000),
           plan: String(o.plan || '').slice(0, 3000), risk: String(o.risk || '').slice(0, 3000),
@@ -1481,11 +1536,26 @@ const server = http.createServer((req, res) => {
           return send(res, 400, { error: 'sessionId itu sesi lane/mode lain (' + rec.mode + '), sesi per lane tidak bisa dicampur' })
         }
       }
+      // Dedupe ack lokal (v1.8.6): kirim ulang / retry jaringan
+      // dengan clientMsgId sama = tugas yang sama, bukan tugas baru.
+      let clientMsgId = null
+      if (o.clientMsgId != null) {
+        clientMsgId = String(o.clientMsgId)
+        if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientMsgId))
+          return send(res, 400, { error: 'clientMsgId tidak valid' })
+        const dup = tasks.find((t) => t.clientMsgId === clientMsgId)
+        if (dup) {
+          if (dup.lane !== lane || dup.mode !== mode)
+            return send(res, 409, { error: 'clientMsgId sudah dipakai tugas lane/mode lain' })
+          return send(res, 200, { ...pubTask(dup), deduped: true })
+        }
+      }
       let attachment = null
       if (image) {
         try { attachment = saveImage(image) } catch (e) { return send(res, 500, { error: 'gagal menyimpan foto di gateway: ' + e.message }) }
       }
-      const task = createTask(lane, prompt, mode, model, models, sessionId ? { sessionId } : null, attachment)
+      const task = createTask(lane, prompt, mode, model, models,
+        { ...(sessionId ? { sessionId } : {}), ...(clientMsgId ? { clientMsgId } : {}) }, attachment)
       send(res, 202, pubTask(task))
     })
     return
