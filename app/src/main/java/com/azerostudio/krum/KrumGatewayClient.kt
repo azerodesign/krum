@@ -31,6 +31,9 @@ import javax.net.ssl.SSLException
  * - POST /proposals/request {currentVersion,models?} -> tim audit+usul
  * - POST /proposals/:id/approve|reject -> keputusan owner; approve =
  *   tugas nyata ke Muse ketua, hasil draft balik di usulan (done)
+ * - GET  /dev/info, GET/POST /dev/tasks, POST /dev/tasks/{id}/approve
+ *   (v1.9.0 Update Tim: owner minta tim mengembangkan Krum sendiri,
+ *   status antre/kerja/verifikasi/siap rilis, gerbang approve owner)
  * - POST /pair {code}     -> {token} tukar kode sekali pakai
  * Auth: Authorization: Bearer <token permanen> (didapat otomatis via POST /pair {code} kode 6 angka sekali pakai). Token tidak pernah
  * di-log / masuk pesan error. Semua method blocking (background thread).
@@ -66,6 +69,7 @@ data class GwTask(
 data class GwSession(
     val id: String, val lane: String, val title: String, val status: String,
     val updatedAt: Long, val preview: String = "", val model: String? = null,
+    val mode: String = "",
 )
 /** Lampiran foto siap kirim: base64 tanpa prefix data:. */
 data class GwImage(val mime: String, val base64: String, val bytes: Int)
@@ -78,6 +82,16 @@ data class GwProposal(
     val result: String?, val error: String?,
     val progress: List<GwProposalStep>,
     val createdAt: Long, val updatedAt: Long,
+)
+data class GwDevTask(
+    val id: String, val kind: String, val title: String, val detail: String,
+    val status: String, val phase: String, val result: String?, val error: String?,
+    val verdict: String?, val approvalState: String, val approvalNote: String?,
+    val createdAt: Long, val updatedAt: Long,
+)
+data class GwDevInfo(
+    val version: String, val changelog: List<Pair<String, String>>,
+    val lastBuildSummary: String, val rule: String,
 )
 data class GwLaneModels(val picker: Boolean, val default: String, val models: List<String>, val note: String = "")
 
@@ -154,7 +168,7 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
                 throw GatewayException(
                     "Gateway menolak token tersimpan (HTTP 401). Kemungkinan: (1) yang tersimpan kode pairing 6 angka, bukan token permanen; " +
                     "(2) token sudah dirotasi/diganti di server; (3) token kepotong saat ditempel. " +
-                    "Solusi paling gampang: hapus token lama di bawah, minta kode pairing baru ke Muse/bot, lalu hubungkan pakai kode itu — token baru dibuatkan otomatis."
+                    "Solusi paling gampang: hapus token lama di bawah, ketik .kodekrum ke bot WA buat kode pairing baru, lalu hubungkan pakai kode itu — token baru dibuatkan otomatis."
                 )
             }
             if (code == 403) {
@@ -374,9 +388,61 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
             out.add(GwSession(o.optString("id"), o.optString("lane"), o.optString("title"),
                 o.optString("status"), o.optLong("updatedAt"),
                 preview = o.optString("preview"),
-                model = o.optString("model").takeIf { it.isNotBlank() && it != "null" }))
+                model = o.optString("model").takeIf { it.isNotBlank() && it != "null" },
+                mode = o.optString("mode")))
         }
         return out
+    }
+
+    /** Panel Update Tim (v1.9.0): info changelog + build terakhir. */
+    fun devInfo(): GwDevInfo {
+        val root = request("GET", "/dev/info")
+        val arr = root.optJSONArray("changelog")
+        val log = mutableListOf<Pair<String, String>>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            log.add(o.optString("version") to o.optString("notes"))
+        }
+        val last = root.optJSONObject("lastBuild")
+        val summary = if (last == null) "Belum ada tugas pengembangan."
+            else last.optString("kind") + " · " + last.optString("title") + " · " +
+                last.optString("status") + " · persetujuan: " + last.optString("approval") +
+                last.optString("summary").takeIf { it.isNotBlank() && it != "null" }?.let { "\n$it" }.orEmpty()
+        return GwDevInfo(root.optString("version", ""), log, summary, root.optString("rule", ""))
+    }
+
+    fun devTasks(): List<GwDevTask> {
+        val arr = request("GET", "/dev/tasks").optJSONArray("tasks") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseDev) }
+    }
+
+    fun createDevTask(kind: String, title: String, detail: String): GwDevTask {
+        val body = JSONObject().put("kind", kind).put("title", title).put("detail", detail)
+        val o = request("POST", "/dev/tasks", body).optJSONObject("task")
+            ?: throw GatewayException("Gateway tidak mengembalikan tugas pengembangan.")
+        return parseDev(o)
+    }
+
+    /** Gerbang owner: approve hanya menyiapkan draft rilis, bukan publish. */
+    fun approveDevTask(id: String, decision: String, note: String = ""): GwDevTask {
+        val body = JSONObject().put("decision", decision).put("note", note)
+        val o = request("POST", "/dev/tasks/$id/approve", body).optJSONObject("task")
+            ?: throw GatewayException("Gateway tidak mengembalikan tugas pengembangan.")
+        return parseDev(o)
+    }
+
+    private fun parseDev(o: JSONObject): GwDevTask {
+        fun str(k: String) = o.optString(k).takeIf { it.isNotBlank() && it != "null" }
+        val ap = o.optJSONObject("approval")
+        return GwDevTask(
+            id = o.optString("id"), kind = o.optString("kind"), title = o.optString("title"),
+            detail = o.optString("detail"), status = o.optString("status"),
+            phase = o.optString("phase", "kerja"), result = str("result"), error = str("error"),
+            verdict = str("verdict"),
+            approvalState = ap?.optString("state", "menunggu") ?: "menunggu",
+            approvalNote = ap?.optString("note")?.takeIf { it.isNotBlank() && it != "null" },
+            createdAt = o.optLong("createdAt"), updatedAt = o.optLong("updatedAt"),
+        )
     }
 
     private fun parseTask(o: JSONObject): GwTask {
