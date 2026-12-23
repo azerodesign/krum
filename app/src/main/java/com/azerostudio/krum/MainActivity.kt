@@ -119,6 +119,13 @@ import java.util.Date
 import java.util.Locale
 
 /*
+ * Krum v1.9.0 — gabungan dua jalur v1.8.0: Usulan Update tim
+ * (/proposals, rilis v1.8.0/v1.8.1) + panel Update Tim (/dev/…,
+ * jalur dev yang belum rilis): owner minta tim mengembangkan Krum
+ * sendiri (fitur/fix/update terstruktur), status antre/kerja/
+ * verifikasi/siap rilis, approve/reject owner di kartu Pembaruan.
+ * Photo picker tetap didaftarkan di root KrumApp (fix crash).
+ *
  * Krum v1.8.0 — Usulan Update tim mulus dari dalam app: kartu Usulan
  * Update (tab Pairing) menampilkan usulan terstruktur tim (judul/
  * alasan/rencana/risiko) dari gateway GET /proposals; owner tap
@@ -583,6 +590,60 @@ class AppState(private val context: Context) {
     var updBannerDismissed by mutableStateOf(false)
     var updLastCheckText by mutableStateOf(fmtUpdLastCheck())
 
+    // --- Update Tim (v1.9.0): tim mengembangkan Krum sendiri ---
+    val devTasks = mutableStateListOf<GwDevTask>()
+    var devInfo by mutableStateOf<GwDevInfo?>(null)
+    var devBusy by mutableStateOf(false)
+    var devError by mutableStateOf("")
+    var devKind by mutableStateOf("fitur")
+    var devTitle by mutableStateOf("")
+    var devDetail by mutableStateOf("")
+
+    fun loadDev() {
+        if (!gatewayHasToken || devBusy) return
+        devBusy = true
+        bg {
+            try {
+                val info = gwClient().devInfo()
+                val tasks = gwClient().devTasks()
+                main.post {
+                    devInfo = info; devTasks.clear(); devTasks.addAll(tasks)
+                    devError = ""; devBusy = false
+                }
+            } catch (e: Exception) {
+                main.post { devError = e.message ?: "gagal memuat panel Update Tim"; devBusy = false }
+            }
+        }
+    }
+
+    fun createDevTask() {
+        val title = devTitle.trim()
+        if (title.isEmpty() || devBusy) return
+        devBusy = true; devError = ""
+        val kind = devKind; val detail = devDetail.trim()
+        bg {
+            try {
+                gwClient().createDevTask(kind, title, detail)
+                main.post { devTitle = ""; devDetail = ""; devBusy = false; loadDev() }
+            } catch (e: Exception) {
+                main.post { devError = e.message ?: "gagal membuat tugas pengembangan"; devBusy = false }
+            }
+        }
+    }
+
+    fun decideDevTask(task: GwDevTask, decision: String) {
+        if (devBusy) return
+        devBusy = true; devError = ""
+        bg {
+            try {
+                gwClient().approveDevTask(task.id, decision)
+                main.post { devBusy = false; loadDev() }
+            } catch (e: Exception) {
+                main.post { devError = e.message ?: "keputusan gagal dicatat gateway"; devBusy = false }
+            }
+        }
+    }
+
     private fun fmtUpdLastCheck(): String {
         val ms = KrumUpdater.lastCheckMs(context)
         if (ms == 0L) return "belum pernah dicek"
@@ -692,6 +753,7 @@ class AppState(private val context: Context) {
                 main.post {
                     gwState = "terhubung"; gwError = ""; gwLastCheck = now()
                     gwVersion = gwStatus.version; gwKrumContext = gwStatus.krumContext
+                    if (!silent) loadDev()
                     gwSharedMemory = gwStatus.sharedMemory
                     if (team != null) gwTeam = team
                     if (thread.isNotEmpty()) { gwThread.clear(); gwThread.addAll(thread) }
@@ -823,7 +885,7 @@ class AppState(private val context: Context) {
         prefs.edit().putString("gateway_addr", gatewayAddr.trim()).apply()
         if (code.length != 6) {
             gwState = "gagal"
-            gwError = "Kode pairing harus 6 angka. Kode ini BUKAN token permanen — minta kode baru ke Muse/bot, lalu masukkan di sini sebelum kedaluwarsa."
+            gwError = "Kode pairing harus 6 angka. Kode ini BUKAN token permanen — ketik .kodekrum ke bot WA buat kode baru, lalu masukkan di sini sebelum kedaluwarsa."
             return
         }
         gwState = "cek"; gwError = ""
@@ -831,7 +893,7 @@ class AppState(private val context: Context) {
             try {
                 val token = KrumGatewayClient(gatewayAddr, "").pair(code)
                 TokenStore.write(context, "gateway", token)
-                main.post { pairCode = ""; gatewayHasToken = true; pairingSaved = true; checkGateway() }
+                main.post { pairCode = ""; gatewayHasToken = true; pairingSaved = true; TeamWatchService.start(context); checkGateway() }
             } catch (e: Exception) {
                 main.post { gwState = "gagal"; gwError = e.message ?: "kode pairing ditolak" }
             }
@@ -849,12 +911,12 @@ class AppState(private val context: Context) {
                 try {
                     val token = KrumGatewayClient(gatewayAddr, "").pair(gwInput)
                     TokenStore.write(context, "gateway", token)
-                    main.post { gatewayHasToken = true; checkGateway() }
+                    main.post { gatewayHasToken = true; TeamWatchService.start(context); checkGateway() }
                 } catch (e: Exception) {
                     main.post { gwState = "gagal"; gwError = e.message ?: "kode pairing ditolak" }
                 }
             }
-        } else if (gwInput.isNotBlank()) { TokenStore.write(context, "gateway", gwInput); gatewayHasToken = true }
+        } else if (gwInput.isNotBlank()) { TokenStore.write(context, "gateway", gwInput); gatewayHasToken = true; TeamWatchService.start(context) }
         prefs.edit()
             .putString("claude_addr", claudeAddr.trim())
             .putString("jcode_addr", jcodeAddr.trim())
@@ -874,7 +936,7 @@ class AppState(private val context: Context) {
     fun clearToken(lane: String) {
         TokenStore.clear(context, lane)
         when (lane) {
-            "gateway" -> { gatewayHasToken = false; gatewayToken = ""; pairCode = ""; gwState = "belum"; gwError = ""; gwLastCheck = ""; for (i in gwLanes.indices) gwLanes[i] = null }
+            "gateway" -> { TeamWatchService.stop(context); gatewayHasToken = false; gatewayToken = ""; pairCode = ""; gwState = "belum"; gwError = ""; gwLastCheck = ""; for (i in gwLanes.indices) gwLanes[i] = null }
             "claude" -> { claudeHasToken = false; claudeToken = "" }
             "jcode" -> { jcodeHasToken = false; jcodeToken = "" }
             else -> { opencodeHasToken = false; opencodeToken = "" }
@@ -1177,44 +1239,86 @@ class AppState(private val context: Context) {
 
     /** Pantau tugas gateway sampai selesai (dipakai kirim baru + buka sesi). */
     private fun pollGateway(task: TaskItem, gwId: String, memberIdx: Int) {
-        try {
-            val client = gwClient()
-            var gw = client.task(gwId)
-            var rounds = 0
-            while (true) {
-                val snap = gw
-                main.post {
-                    task.steps.clear()
-                    for (st in snap.steps) {
-                        val who = when (st.who) {
-                            "Muse" -> "Muse"; "jcode" -> "jcode"
-                            "opencode" -> "opencode"; else -> st.who
-                        }
-                        task.steps.add(Step(who, st.text, fmtTime(st.ts)))
+        // v1.8.2: polling tahan putus jaringan / app ditinggal.
+        // Error jaringan sesaat (DNS/timeout/putus) TIDAK menandai tugas
+        // gagal: tugas di gateway tetap jalan, kita retry sampai ~3 menit
+        // gagal beruntun. Hanya status failed dari gateway = gagal beneran.
+        val client = gwClient()
+        var rounds = 0
+        var failStreak = 0
+        var lastError = ""
+        while (true) {
+            val gw = try {
+                val r = client.task(gwId)
+                if (failStreak > 0) {
+                    failStreak = 0
+                    main.post {
+                        task.status = "jalan (asli)"
+                        task.steps.add(Step(MEMBERS[memberIdx].name,
+                            "Koneksi pulih, lanjut mantau tugas di gateway.", now()))
+                        saveTasks()
                     }
                 }
-                if (gw.status != "running" && gw.status != "queued") break
-                if (++rounds > 320) break
-                Thread.sleep(3000)
-                gw = client.task(gwId)
-            }
-            val fin = gw
-            main.post {
-                task.status = when (fin.status) {
-                    "done" -> "selesai (asli)"
-                    "failed" -> "gagal (asli)"
-                    else -> "masih jalan di gateway"
+                r
+            } catch (e: Exception) {
+                failStreak++
+                lastError = e.message ?: "gagal menghubungi gateway"
+                if (failStreak == 1) {
+                    main.post {
+                        task.status = "menunggu koneksi"
+                        task.steps.add(Step(MEMBERS[memberIdx].name,
+                            "Koneksi ke gateway putus sesaat — tugas tetap jalan di gateway, " +
+                            "Krum nyoba nyambung lagi otomatis. ($lastError)", now()))
+                        saveTasks()
+                    }
                 }
-                memberStatus[memberIdx] = "siap"; running = false; saveTasks()
+                if (failStreak >= 30) {
+                    // ~3 menit gagal beruntun: berhenti mantau, tapi jujur
+                    // tugas mungkin masih jalan di gateway, bukan gagal.
+                    main.post {
+                        gwState = "gagal"; gwError = lastError
+                        task.status = "masih jalan di gateway"
+                        task.steps.add(Step(MEMBERS[memberIdx].name,
+                            "Belum bisa nyambung lagi setelah dicoba berulang kali. " +
+                            "Tugas TIDAK dibatalkan — cek lagi nanti, hasil tetap disimpan gateway. ($lastError)", now()))
+                        memberStatus[memberIdx] = "siap"; running = false; saveTasks()
+                    }
+                    return
+                }
+                Thread.sleep(6000)
+                continue
             }
-            checkGateway()
-        } catch (e: Exception) {
+            val snap = gw
             main.post {
-                gwState = "gagal"; gwError = e.message ?: "gagal"
-                task.status = "gagal (asli)"
-                task.steps.add(Step(MEMBERS[memberIdx].name, "Gagal: " + e.message, now()))
-                memberStatus[memberIdx] = "offline"; running = false; saveTasks()
+                task.steps.clear()
+                for (st in snap.steps) {
+                    val who = when (st.who) {
+                        "Muse" -> "Muse"; "jcode" -> "jcode"
+                        "opencode" -> "opencode"; else -> st.who
+                    }
+                    task.steps.add(Step(who, st.text, fmtTime(st.ts)))
+                }
             }
+            if (gw.status != "running" && gw.status != "queued") {
+                main.post {
+                    task.status = when (gw.status) {
+                        "done" -> "selesai (asli)"
+                        "failed" -> "gagal (asli)"
+                        else -> "masih jalan di gateway"
+                    }
+                    memberStatus[memberIdx] = "siap"; running = false; saveTasks()
+                }
+                checkGateway()
+                return
+            }
+            if (++rounds > 320) {
+                main.post {
+                    task.status = "masih jalan di gateway"
+                    memberStatus[memberIdx] = "siap"; running = false; saveTasks()
+                }
+                return
+            }
+            Thread.sleep(3000)
         }
     }
 
@@ -1352,19 +1456,32 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** Extra dari notifikasi update: buka langsung tab Pairing. */
         const val EXTRA_OPEN_UPDATE = "open_update"
+        /** Extra dari notifikasi tugas selesai: buka langsung tab Sesi. */
+        const val EXTRA_OPEN_SESSIONS = "open_sessions"
     }
 
     private var openUpdateTab by mutableStateOf(false)
+    private var openSessionsTab by mutableStateOf(false)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE, false)) openUpdateTab = true
+        if (intent.getBooleanExtra(EXTRA_OPEN_SESSIONS, false)) openSessionsTab = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // v1.8.2: hidupkan lagi pemantau notifikasi kerja tim tiap
+        // app dibuka (no-op kalau belum pairing / sudah jalan).
+        TeamWatchService.start(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE, false) == true) openUpdateTab = true
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SESSIONS, false) == true) openSessionsTab = true
+        TeamWatchService.start(this)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(
@@ -1381,14 +1498,14 @@ class MainActivity : ComponentActivity() {
             ) {
                 val context = LocalContext.current
                 val state = remember { AppState(context.applicationContext) }
-                KrumApp(state, openUpdateTab)
+                KrumApp(state, openUpdateTab, openSessionsTab)
             }
         }
     }
 }
 
 @Composable
-fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
+fun KrumApp(state: AppState, openUpdateTab: Boolean = false, openSessionsTab: Boolean = false) {
     var showSplash by remember { mutableStateOf(true) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         Handler(Looper.getMainLooper()).postDelayed({ showSplash = false }, 650)
@@ -1397,8 +1514,13 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
     androidx.compose.runtime.LaunchedEffect(openUpdateTab) {
         if (openUpdateTab) state.screen = Screen.PAIRING
     }
-    // Minta izin notifikasi SEKALI (buat notif update tersedia).
-    // Ditolak = dihormati, tidak diminta lagi; cek manual tetap ada.
+    // Tap notifikasi tugas selesai/gagal -> langsung tab Sesi.
+    androidx.compose.runtime.LaunchedEffect(openSessionsTab) {
+        if (openSessionsTab) state.screen = Screen.SESSIONS
+    }
+    // Minta izin notifikasi (Android 13+): buat notif update +
+    // notifikasi kerja tim v1.8.2. Flag v182 = minta lagi sekali
+    // karena fiturnya baru; ditolak lagi = dihormati, tidak diulang.
     val notifContext = LocalContext.current
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -1415,8 +1537,8 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false) {
             val granted = ContextCompat.checkSelfPermission(
                 notifContext, Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted && !prefs.getBoolean("notif_asked", false)) {
-                prefs.edit().putBoolean("notif_asked", true).apply()
+            if (!granted && !prefs.getBoolean("notif_asked_v182", false)) {
+                prefs.edit().putBoolean("notif_asked_v182", true).apply()
                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
@@ -3922,9 +4044,198 @@ fun UpdateCard(state: AppState) {
             HorizontalDivider(color = Border)
             Spacer(Modifier.height(12.dp))
             ProposalSection(state)
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = Border)
+            Spacer(Modifier.height(12.dp))
+            DevUpdateSection(state)
         }
     }
 }
+// ------------------------------------------------- Update Tim (v1.9.0)
+
+/**
+ * Panel Update Tim: owner minta tim mengembangkan Krum sendiri
+ * (fitur/fix/update) sebagai tugas terstruktur gateway /dev/tasks;
+ * status antre/kerja/verifikasi/siap rilis/gagal apa adanya,
+ * approve hanya menyiapkan branch/PR + release DRAFT. Rilis publik
+ * + install final tetap keputusan owner lewat updater di atas.
+ */
+@Composable
+fun DevUpdateSection(state: AppState) {
+    LaunchedEffect(state.gwState) { if (state.gatewayHasToken) state.loadDev() }
+    val devActive = state.devTasks.any { it.status in listOf("antre", "kerja", "verifikasi") }
+    LaunchedEffect(devActive, state.devTasks.size) {
+        while (devActive) { delay(5000); state.loadDev() }
+    }
+    Text("Update Tim — tim mengembangkan Krum sendiri", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(4.dp))
+    Text(
+        "Minta tim bikin fitur, benerin bug, atau menyiapkan update Krum. " +
+            "Alurnya: tugas terstruktur → tim kerja → verifikasi terpisah → " +
+            "siap rilis → kamu approve/reject di sini. Approve hanya menyiapkan " +
+            "branch/PR + release DRAFT; rilis publik + install final tetap kamu " +
+            "yang putuskan lewat updater di atas.",
+        color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+    )
+    if (state.gwState != "terhubung") {
+        Spacer(Modifier.height(6.dp))
+        Text("Hubungkan gateway dulu (kode pairing di atas) buat panel Update Tim.", color = Amber, fontSize = 11.sp)
+    } else {
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("fitur" to "Fitur", "fix" to "Fix bug", "update" to "Update").forEach { (kind, label) ->
+                FilterChip(
+                    selected = state.devKind == kind,
+                    onClick = { state.devKind = kind },
+                    label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = EmberLight.copy(alpha = 0.18f),
+                        selectedLabelColor = EmberLight,
+                        labelColor = Muted,
+                    ),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = state.devTitle,
+            onValueChange = { state.devTitle = it },
+            placeholder = { Text("Judul tugas, mis. tambah mode gelap jadwal", color = Faint, fontSize = 12.sp) },
+            singleLine = true,
+            textStyle = TextStyle(color = Fg, fontSize = 12.sp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = EmberLight, unfocusedBorderColor = Border,
+                focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = state.devDetail,
+            onValueChange = { state.devDetail = it },
+            placeholder = { Text("Detail (opsional): mau seperti apa, batasannya apa", color = Faint, fontSize = 12.sp) },
+            minLines = 2, maxLines = 4,
+            textStyle = TextStyle(color = Fg, fontSize = 12.sp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = EmberLight, unfocusedBorderColor = Border,
+                focusedContainerColor = Surface2, unfocusedContainerColor = Surface2,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { state.createDevTask() },
+                enabled = !state.devBusy && state.devTitle.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = OnEmber),
+                modifier = Modifier.weight(1f),
+            ) { Text(if (state.devBusy) "Mengirim…" else "Kirim ke tim", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            OutlinedButton(
+                onClick = { state.loadDev() },
+                enabled = !state.devBusy,
+                border = BorderStroke(1.dp, Border),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Muted),
+            ) { Text("Refresh", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+        }
+        if (state.devError.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(state.devError, color = Red, fontSize = 11.sp, lineHeight = 14.sp)
+        }
+        state.devInfo?.let { info ->
+            Spacer(Modifier.height(10.dp))
+            Text("Build / tugas terakhir", color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(info.lastBuildSummary, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+        }
+        if (state.devTasks.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text("Tugas pengembangan", color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            state.devTasks.take(5).forEach { task ->
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(Surface2, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(task.title, color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${task.kind} · ${relativeTime(task.updatedAt)} lalu" +
+                                    if (task.phase == "rilis") " · fase draft rilis" else "",
+                                color = Faint, fontSize = 10.sp,
+                            )
+                        }
+                        Chip(
+                            when (task.status) {
+                                "antre" -> "ANTRE"
+                                "kerja" -> "KERJA"
+                                "verifikasi" -> "VERIFIKASI"
+                                "siap_rilis" -> "SIAP RILIS"
+                                "gagal" -> "GAGAL"
+                                else -> task.status.uppercase()
+                            },
+                            when (task.status) {
+                                "siap_rilis" -> Green
+                                "gagal" -> Red
+                                "kerja", "verifikasi" -> EmberLight
+                                else -> Muted
+                            },
+                        )
+                    }
+                    val body = task.error ?: task.verdict ?: task.result
+                    if (!body.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            body.take(600),
+                            color = if (task.status == "gagal") Red else Muted,
+                            fontSize = 11.sp, lineHeight = 15.sp,
+                        )
+                    }
+                    if (task.approvalState != "menunggu") {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Keputusan owner: ${task.approvalState}" +
+                                (task.approvalNote?.let { " — $it" } ?: ""),
+                            color = EmberLight, fontSize = 11.sp,
+                        )
+                    }
+                    if (task.status == "siap_rilis" && task.approvalState == "menunggu") {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { state.decideDevTask(task, "approve") },
+                                enabled = !state.devBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF10240F)),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Approve draft", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            OutlinedButton(
+                                onClick = { state.decideDevTask(task, "reject") },
+                                enabled = !state.devBusy,
+                                border = BorderStroke(1.dp, Red),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Red),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Reject", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                }
+            }
+        }
+        state.devInfo?.takeIf { it.changelog.isNotEmpty() }?.let { info ->
+            Spacer(Modifier.height(12.dp))
+            Text("Riwayat versi", color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            info.changelog.take(6).forEach { (version, notes) ->
+                Spacer(Modifier.height(6.dp))
+                Row {
+                    Chip("v$version", if (version == state.currentVersionName) EmberLight else Muted)
+                    Spacer(Modifier.width(8.dp))
+                    Text(notes, color = Muted, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
 
 // ------------------------------------------------- Usulan Update tim (v1.8.0)
 
