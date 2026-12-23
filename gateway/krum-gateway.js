@@ -112,7 +112,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.8.8'
+const VERSION = '1.8.9'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -970,7 +970,8 @@ saveProposals()
 // (tasks.json) + tugas verifikasi Muse; tidak ada status karangan.
 const DEV_KINDS = ['fitur', 'fix', 'update']
 const DEV_CHANGELOG = [
-  { version: '1.8.8', notes: 'DRAFT (belum rilis publik): animasi smooth+interaktif (transisi spring, stagger chat, press scale, blob tap squash+label, panel expand animasi, reduce-motion dihormati), mention @ di composer (daftar Muse/jcode/opencode/Kumi/tim, highlight draft+bubble, routing nyata ke lane tujuan via mode existing, @tim/@semua ke tim penuh, @kumi visual), logo launcher squircle glossy orange-obsidian monogram K + knob Kumi + monochrome, diff terstruktur gateway di tab Diff.' },
+  { version: '1.8.9', notes: 'Rilis atas perintah owner: animasi smooth+interaktif, mention @ routing lane, logo squircle glossy (tiga upgrade yang slot v1.8.8-nya terpakai rilis Diff/Approve).' },
+  { version: '1.8.8', notes: 'Diff/Approve asli + draft tiga upgrade (animasi/mention/logo, dirilis sebagai v1.8.9): animasi smooth+interaktif (transisi spring, stagger chat, press scale, blob tap squash+label, panel expand animasi, reduce-motion dihormati), mention @ di composer (daftar Muse/jcode/opencode/Kumi/tim, highlight draft+bubble, routing nyata ke lane tujuan via mode existing, @tim/@semua ke tim penuh, @kumi visual), logo launcher squircle glossy orange-obsidian monogram K + knob Kumi + monochrome, diff terstruktur gateway di tab Diff.' },
   { version: '1.8.6', notes: 'DRAFT (belum rilis publik): panel checkpoint riwayat buka-tutup default ringkas + label perlu tindakan, antrean per lane jelas (lokal + gateway, posisi antre) dengan Stop per lane, ack lokal instan + dedupe clientMsgId, gateway menolak usulan versi sama yang masih pending/kerja.' },
   { version: '1.8.5', notes: 'Checkpoint & pemulihan sesi lengkap (usulan tim diapprove owner): kartu checkpoint progres + error terakhir + ringkasan sebelum lanjut, aksi Lanjutkan dari checkpoint (agent verifikasi ringkasan dulu) / Ulangi / Batalkan via POST /task/:id/resume anti dobel 409, fase checkpoint terstruktur persisten di gateway.' },
   { version: '1.8.4', notes: 'Sesi + antrean per lane terpisah (chat jcode tidak lagi antre ke Muse), tombol Stop per lane, new session per lane (sesi lama tetap di tab Sesi), delegasi wajib ketua Muse, checkpoint tugas persisten lanjut dipantau saat app dibuka lagi.' },
