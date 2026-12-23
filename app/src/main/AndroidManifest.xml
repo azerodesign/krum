@@ -5,6 +5,11 @@
          installer sistem + notifikasi update tersedia. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Notifikasi kerja tim (v1.8.2): foreground service polling
+         status tugas gateway; tipe dataSync wajib izin khususnya
+         di Android 14+. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <application
         android:label="Krum"
         android:icon="@mipmap/ic_launcher"
@@ -20,6 +25,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Pantau kerja tim -> notifikasi ongoing + selesai (v1.8.2). -->
+        <service
+            android:name=".TeamWatchService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- Menyajikan APK update dari cache ke installer sistem. -->
         <provider
             android:name="androidx.core.content.FileProvider"
