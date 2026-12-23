@@ -119,6 +119,16 @@ import java.util.Date
 import java.util.Locale
 
 /*
+ * Krum v1.8.6 DRAFT (owner approve di app, belum rilis publik):
+ * panel checkpoint riwayat buka-tutup default ringkas (aksi
+ * Lanjutkan/Ulangi/Batalkan tetap selalu tampil); antrean
+ * dikelompokkan per lane dengan Stop per lane yang hanya
+ * menghentikan lane itu (termasuk mode Tim/Muse satu lane Muse);
+ * ack lokal instan juga saat perintah antre (bubble tampil
+ * sekarang, task yang sama lanjut saat dispatch) + rekonsiliasi
+ * dedupe langkah/task saat ack & steps gateway balik.
+ * Identitas orange/obsidian + attachment foto tidak berubah.
+ *
  * Krum v1.8.4 — sesi + antrean PER LANE (keluhan owner: chat jcode
  * ikut antre saat Muse kerja karena saklar global): status kerja,
  * antrean lokal, dan sesi percakapan terpisah per lane/mode (Tim/
@@ -282,13 +292,21 @@ data class TaskItem(
     var lastError: String = "",
     /** Kartu checkpoint sudah ditutup owner. */
     var checkpointDismissed: Boolean = false,
+    /** Ack v1.8.6: "" | antre | lokal | terkirim | gagal | batal. */
+    var ackState: String = "",
+    /** Id pesan lokal buat dedupe gateway (v1.8.6). */
+    var clientMsgId: String = "",
 )
 
 /** Foto terpilih yang sudah disiapkan buat kirim. */
 data class PendingImage(val thumb: Bitmap, val image: GwImage, val label: String)
 
 /** Perintah antre lokal saat agent kerja (foto ikut antre). */
-data class QueuedCmd(val mode: Mode, val prompt: String, val image: PendingImage? = null)
+data class QueuedCmd(
+    val mode: Mode, val prompt: String, val image: PendingImage? = null,
+    /** Task ack lokal yang sudah tampil di chat sejak antre (v1.8.6). */
+    val taskId: Long = 0,
+)
 
 data class LaneSession(
     val id: String,
@@ -365,15 +383,43 @@ class AppState(private val context: Context) {
      *  lokal lane itu), lane lain tidak disentuh. */
     fun stopLane(m: Mode = mode) {
         val idx = laneIdx(m)
+        // v1.8.6: cari tugas jalan per LANE, bukan per label mode —
+        // Tim penuh & Muse aja satu lane Muse; Stop dari mode
+        // satunya tetap menghentikan tugas lane itu (dan hanya itu).
+        // Ack antre lokal bukan tugas jalan.
         val active = tasks.firstOrNull {
-            it.mode == m.label && (it.status.startsWith("jalan") || it.status == "menunggu koneksi")
+            it.mode == m.label && it.ackState != "antre" &&
+                (it.status.startsWith("jalan") || it.status == "menunggu koneksi")
+        } ?: tasks.firstOrNull {
+            laneIdx(Mode.entries.firstOrNull { mm -> mm.label == it.mode } ?: Mode.TEAM) == idx &&
+                it.ackState != "antre" &&
+                (it.status.startsWith("jalan") || it.status == "menunggu koneksi")
         }
         // Antrean lokal lane ini ikut dibatalkan (Stop = berhenti total lane ini).
-        val dropped = queue.count { laneIdx(it.mode) == idx }
+        val droppedCmds = queue.filter { laneIdx(it.mode) == idx }
+        val dropped = droppedCmds.size
         queue.removeAll { laneIdx(it.mode) == idx }
+        for (q in droppedCmds) markQueuedCancelled(q, "Stop lane ${laneName(idx)}")
         if (active == null) {
             setLaneRunning(idx, false)
-            if (dropped > 0) laneNote = "Antrean ${modeShortLabel(m)} dibatalkan ($dropped)."
+            val gwQ = gwLanes[idx]?.queued ?: 0
+            val gwBusy = gwLanes[idx]?.state == "working" || gwQ > 0
+            if (dropped > 0) laneNote =
+                "Antrean lane ${laneName(idx)} dibatalkan ($dropped) — lane lain tetap jalan."
+            saveTasks()
+            if (gatewayHasToken && gwBusy) {
+                // Tidak ada tugas lokal, tapi gateway bilang lane ini
+                // kerja/antre (mis. dari sesi lain): Stop tetap nyata.
+                bg {
+                    val cancelled = try { gwClient().stopLane(laneName(idx)) } catch (_: Exception) { -1 }
+                    main.post {
+                        laneNote = if (cancelled >= 0)
+                            "Stop lane ${laneName(idx)} beres: $cancelled tugas gateway (jalan+antre) dibatalkan — lane lain tetap jalan."
+                        else "Stop lane ${laneName(idx)} gagal dikonfirmasi gateway — cek status lane."
+                        checkGateway(silent = true)
+                    }
+                }
+            }
             return
         }
         active.cancelRequested = true
@@ -383,13 +429,23 @@ class AppState(private val context: Context) {
             if (dropped > 0) " Antrean lokal lane ini ($dropped) ikut dibatalkan." else "", now()))
         setLaneRunning(idx, false)
         if (memberStatus[idx] == "kerja") memberStatus[idx] = if (gatewayHasToken) "siap" else "demo"
-        laneNote = "${modeShortLabel(m)} dihentikan."
+        laneNote = "Lane ${laneName(idx)} dihentikan — lane lain tetap jalan."
         saveTasks()
         val gwId = active.sessionId
-        if (gatewayHasToken && !gwId.isNullOrBlank()) {
+        if (gatewayHasToken) {
             bg {
-                try { gwClient().cancelTask(gwId) } catch (_: Exception) { }
-                main.post { checkGateway(silent = true) }
+                // Stop lane gateway (v1.8.6): batalkan running +
+                // antrean gateway lane ini sekaligus; cancel satu
+                // tugas saja bikin antrean berikutnya naik jalan.
+                val cancelled = try { gwClient().stopLane(laneName(idx)) } catch (_: Exception) { -1 }
+                if (cancelled < 0 && !gwId.isNullOrBlank()) {
+                    try { gwClient().cancelTask(gwId) } catch (_: Exception) { }
+                }
+                main.post {
+                    if (cancelled > 0) laneNote =
+                        "Stop lane ${laneName(idx)} beres: $cancelled tugas gateway (jalan+antre) dibatalkan — lane lain tetap jalan."
+                    checkGateway(silent = true)
+                }
             }
         } else if (m == Mode.OPENCODE && !gatewayHasToken) {
             abortOc()
@@ -837,6 +893,28 @@ class AppState(private val context: Context) {
 
     init {
         loadTasks()
+        // v1.8.6 rekonsiliasi ack lokal basi: antrean lokal tidak
+        // persisten (foto di memori), ack "mengirim" tanpa id gateway
+        // belum tentu sampai — tandai jujur, jangan pura-pura jalan
+        // dan jangan auto-kirim ulang (risiko dobel di gateway).
+        for (t in tasks) {
+            if (t.sessionId.isNullOrBlank() && t.status.startsWith("jalan")) {
+                when (t.ackState) {
+                    "antre" -> {
+                        t.ackState = "batal"
+                        t.status = "dibatalkan"
+                        t.steps.add(Step("Krum",
+                            "Antrean lokal hilang saat app ditutup — perintah ini belum terkirim. Kirim ulang manual kalau masih perlu.", now()))
+                    }
+                    "lokal" -> {
+                        t.ackState = "gagal"
+                        t.status = "terputus (ack gateway belum tercatat)"
+                        t.steps.add(Step("Krum",
+                            "App ditutup sebelum ack gateway tercatat — cek tab Sesi dulu sebelum kirim ulang biar tidak dobel.", now()))
+                    }
+                }
+            }
+        }
         // Adopsi riwayat lama sebagai sesi aktif mode-nya (chat tidak
         // tiba-tiba kosong sesudah update ke sesi per lane).
         for (m in Mode.entries) {
@@ -1000,6 +1078,7 @@ class AppState(private val context: Context) {
                 val lane = GwLane(
                     l.optString("state", "?"), l.optString("detail", ""),
                     l.optString("current", ""), l.optString("last", ""),
+                    queued = l.optInt("queued", 0),
                 )
                 gwLanes[i] = lane
                 memberStatus[i] = when (lane.state) {
@@ -1038,7 +1117,8 @@ class AppState(private val context: Context) {
             for (l in gwLanes) {
                 lanes.put(JSONObject()
                     .put("state", l?.state ?: "?").put("detail", l?.detail ?: "")
-                    .put("current", l?.currentTask ?: "").put("last", l?.lastResult ?: ""))
+                    .put("current", l?.currentTask ?: "").put("last", l?.lastResult ?: "")
+                    .put("queued", l?.queued ?: 0))
             }
             val sess = JSONArray()
             for (s in gwSessions.take(50)) {
@@ -1256,9 +1336,8 @@ class AppState(private val context: Context) {
         }
         laneNote = ""
         if (isRunning(mode)) {
-            queue.add(QueuedCmd(mode, prompt, image))
+            enqueueCmd(mode, prompt, image)
             draft = ""; pendingImage = null; attachNote = ""
-            laneNote = "Antre di lane ${modeShortLabel(mode)} — lane lain tetap bisa jalan."
             return
         }
         draft = ""; pendingImage = null; attachNote = ""
@@ -1266,18 +1345,23 @@ class AppState(private val context: Context) {
     }
 
     /** Jalankan perintah ke lane mode-nya tanpa menyentuh composer/mode UI. */
-    private fun dispatch(m: Mode, prompt: String, image: PendingImage? = null) {
+    private fun dispatch(
+        m: Mode, prompt: String, image: PendingImage? = null,
+        existing: TaskItem? = null,
+    ) {
         if (convOf(m).isBlank()) {
             setConv(m, "ses" + System.currentTimeMillis().toString(36) + m.ordinal)
         }
-        if (gatewayHasToken) { sendGateway(m, prompt, image); return }
-        if (m == Mode.OPENCODE) { sendOpencode(prompt); return }
+        if (gatewayHasToken) { sendGateway(m, prompt, image, existing); return }
+        if (m == Mode.OPENCODE) { sendOpencode(prompt, existing); return }
         val idx = laneIdx(m)
         setLaneRunning(idx, true)
         decideDiff(null)
-        val task = TaskItem(System.currentTimeMillis(), prompt, m.label, "jalan (demo)",
+        // Task ack antre dipakai lagi (bukan bubble kedua) — dedupe.
+        val task = existing ?: TaskItem(System.currentTimeMillis(), prompt, m.label, "jalan (demo)",
             System.currentTimeMillis(), convId = convOf(m))
-        tasks.add(0, task)
+        task.status = "jalan (demo)"; task.ackState = "lokal"; task.convId = convOf(m)
+        if (existing == null) tasks.add(0, task)
         val plan: List<Pair<Int?, Step>> = when (m) {
             Mode.TEAM -> listOf(
                 0 to Step("Muse", "Perintah diterima. Gue pecah jadi 2 bagian: implementasi + pengecekan.", now()),
@@ -1324,7 +1408,7 @@ class AppState(private val context: Context) {
     fun sendPreset(prompt: String) {
         mode = Mode.TEAM
         screen = Screen.TASK
-        if (isRunning(Mode.TEAM)) { queue.add(QueuedCmd(Mode.TEAM, prompt)); return }
+        if (isRunning(Mode.TEAM)) { enqueueCmd(Mode.TEAM, prompt); return }
         dispatch(Mode.TEAM, prompt)
     }
 
@@ -1367,10 +1451,101 @@ class AppState(private val context: Context) {
                 val qi = queue.indexOfFirst { it.mode == m }
                 if (qi >= 0) {
                     val q = queue.removeAt(qi)
-                    dispatch(q.mode, q.prompt, q.image)
+                    dispatch(q.mode, q.prompt, q.image,
+                        tasks.firstOrNull { it.id == q.taskId })
                     progressed = true
                 }
             }
+        }
+    }
+
+
+    /** Teks bubble buat perintah (foto = prefix kamera, sama di semua jalur). */
+    fun shownPrompt(prompt: String, image: PendingImage?): String = when {
+        image == null -> prompt
+        prompt.isBlank() -> "📷 Foto"
+        else -> "📷 $prompt"
+    }
+
+    /**
+     * Antre + ack lokal instan (v1.8.6): bubble user tampil SEKARANG
+     * walau lane sibuk, status "antre lokal" + posisi per lane.
+     * Saat lane bebas, task yang sama yang di-dispatch (taskId di
+     * QueuedCmd) — tidak ada bubble/step dobel.
+     */
+    fun newClientMsgId(): String =
+        "cm" + System.currentTimeMillis().toString(36) +
+            (100000..999999).random().toString(36) + (1000..9999).random().toString(36)
+
+    fun enqueueCmd(m: Mode, prompt: String, image: PendingImage? = null) {
+        if (convOf(m).isBlank()) {
+            setConv(m, "ses" + System.currentTimeMillis().toString(36) + m.ordinal)
+        }
+        val idx = laneIdx(m)
+        val pos = queue.count { laneIdx(it.mode) == idx } + 1
+        val task = TaskItem(
+            System.currentTimeMillis(), shownPrompt(prompt, image), m.label,
+            "jalan (antre lokal · lane ${laneName(idx)})",
+            System.currentTimeMillis(),
+            real = gatewayHasToken || m == Mode.OPENCODE,
+            hasImage = image != null, imageThumb = image?.thumb,
+            convId = convOf(m), ackState = "antre",
+            clientMsgId = newClientMsgId(),
+        )
+        task.steps.add(Step(MEMBERS[idx].name,
+            "Diterima lokal — antre #$pos di lane ${laneName(idx)}. " +
+            "Lane lain tetap bisa jalan; Stop lane ${laneName(idx)} hanya membatalkan lane ini.", now()))
+        tasks.add(0, task)
+        queue.add(QueuedCmd(m, prompt, image, task.id))
+        laneNote = "Antre #$pos di lane ${laneName(idx)} — lane lain tetap bisa jalan."
+        saveTasks()
+    }
+
+    /** Batalkan satu antrean: bubble ack-nya ditandai batal, bukan hilang diam-diam. */
+    fun cancelQueued(q: QueuedCmd) {
+        queue.remove(q)
+        markQueuedCancelled(q, "dibatalkan owner")
+        saveTasks()
+    }
+
+    fun markQueuedCancelled(q: QueuedCmd, why: String) {
+        val t = tasks.firstOrNull { it.id == q.taskId } ?: return
+        if (t.ackState != "antre") return
+        t.ackState = "batal"; t.status = "dibatalkan"
+        t.steps.add(Step(MEMBERS[laneIdx(q.mode)].name,
+            "Antrean lokal dibatalkan ($why) — perintah belum terkirim ke gateway.", now()))
+    }
+
+    /** Tambah step kalau teks persis sama belum ada (anti step dobel). */
+    fun addStepOnce(task: TaskItem, who: String, text: String) {
+        if (task.steps.none { it.who == who && it.text == text }) {
+            task.steps.add(Step(who, text, now()))
+        }
+    }
+
+    /**
+     * Rekonsiliasi steps gateway (v1.8.6): steps server jadi urutan
+     * utama, ack lokal (antre/mengirim/terkirim) dipertahankan di
+     * depan, duplikat (who+teks ternormalisasi) dibuang. Mengganti
+     * clear()+addAll lama yang menghapus ack / bisa mendobelkan.
+     */
+    fun mergeServerSteps(task: TaskItem, mapped: List<Step>) {
+        if (mapped.isEmpty()) return
+        fun key(st: Step) = st.who.lowercase() + "|" +
+            st.text.trim().lowercase().replace(Regex("\\s+"), " ")
+        val serverKeys = mapped.map { key(it) }.toSet()
+        val localAck = task.steps.filter { st ->
+            key(st) !in serverKeys && (
+                st.text.startsWith("Diterima lokal") ||
+                st.text.startsWith("Mengirim perintah") ||
+                st.text.startsWith("Gateway menerima tugas"))
+        }
+        val seen = mutableSetOf<String>()
+        val merged = (localAck + mapped).filter { seen.add(key(it)) }
+        val same = task.steps.size == merged.size &&
+            task.steps.zip(merged).all { (a, b) -> a.who == b.who && a.text == b.text }
+        if (!same) {
+            task.steps.clear(); task.steps.addAll(merged); saveTasks()
         }
     }
 
@@ -1378,7 +1553,7 @@ class AppState(private val context: Context) {
     fun retryTask(t: TaskItem) {
         val m = Mode.entries.firstOrNull { it.label == t.mode } ?: Mode.TEAM
         if (t.convId.isNotBlank()) setConv(m, t.convId)
-        if (isRunning(m)) { queue.add(QueuedCmd(m, t.prompt)); return }
+        if (isRunning(m)) { enqueueCmd(m, t.prompt); return }
         dispatch(m, t.prompt)
     }
 
@@ -1467,6 +1642,9 @@ class AppState(private val context: Context) {
                     setConv(m, conv)
                     for (gw in list) {
                         val existing = tasks.firstOrNull { it.sessionId == gw.id }
+                            ?: gw.clientMsgId.takeIf { it.isNotBlank() }?.let { cm ->
+                                tasks.firstOrNull { it.clientMsgId == cm }
+                            }
                         val task = existing ?: TaskItem(
                             if (gw.createdAt > 0) gw.createdAt else System.currentTimeMillis(),
                             gw.prompt.ifBlank { "(perintah dari sesi gateway)" }, m.label,
@@ -1474,6 +1652,8 @@ class AppState(private val context: Context) {
                             real = true, sessionId = gw.id, convId = conv,
                         )
                         task.convId = conv
+                        if (gw.clientMsgId.isNotBlank()) task.clientMsgId = gw.clientMsgId
+                        if (task.sessionId.isNullOrBlank()) task.sessionId = gw.id
                         task.checkpointAt = gw.checkpoint.updatedAt
                         task.checkpointPhase = gw.checkpoint.phase
                         task.lastError = gw.error ?: gw.checkpoint.lastError ?: ""
@@ -1486,16 +1666,18 @@ class AppState(private val context: Context) {
                                 else -> "jalan (asli)"
                             }
                         }
-                        if (gw.steps.isNotEmpty()) {
-                            task.steps.clear()
-                            for (st in gw.steps) {
-                                val who = when (st.who) {
-                                    "Muse" -> "Muse"; "jcode" -> "jcode"
-                                    "opencode" -> "opencode"; else -> st.who
-                                }
-                                task.steps.add(Step(who, st.text, fmtTime(st.ts)))
-                            }
+                        if (task.ackState == "lokal" || task.ackState == "antre") {
+                            task.ackState = "terkirim"
                         }
+                        mergeServerSteps(task, gw.steps.map { st ->
+                            val who = when (st.who) {
+                                "Muse" -> "Muse"; "jcode" -> "jcode"
+                                "opencode" -> "opencode"; else -> st.who
+                            }
+                            Step(who, st.text, fmtTime(st.ts))
+                        })
+                        // Dedupe: satu id gateway = satu task lokal.
+                        tasks.removeAll { it !== task && it.sessionId == gw.id }
                         if (existing == null) tasks.add(0, task)
                     }
                     screen = Screen.TASK
@@ -1520,16 +1702,18 @@ class AppState(private val context: Context) {
     }
 
     /** Perintah asli ke lane opencode: buat sesi -> prompt_async -> pantau hasil server. */
-    private fun sendOpencode(prompt: String) {
-        val task = TaskItem(
+    private fun sendOpencode(prompt: String, existing: TaskItem? = null) {
+        val task = existing ?: TaskItem(
             System.currentTimeMillis(), prompt, Mode.OPENCODE.label,
             "jalan (mengirim…)", System.currentTimeMillis(), real = true,
             convId = convOf(Mode.OPENCODE),
         )
-        tasks.add(0, task)
-        task.steps.add(Step("opencode", "Mengirim perintah ke server opencode…", now()))
+        task.status = "jalan (mengirim…)"; task.ackState = "lokal"
+        task.convId = convOf(Mode.OPENCODE)
+        if (existing == null) tasks.add(0, task)
+        addStepOnce(task, "opencode", "Mengirim perintah ke server opencode…")
         if (opencodeAddr.isBlank()) {
-            task.status = "gagal (belum pairing)"
+            task.status = "gagal (belum pairing)"; task.ackState = "gagal"
             task.steps.add(Step("opencode", "Belum pairing: isi alamat server opencode serve + password-nya di tab Pairing dulu. Perintah tidak dikirim ke mana-mana.", now()))
             saveTasks()
             return
@@ -1552,8 +1736,8 @@ class AppState(private val context: Context) {
                 }
                 client.promptAsync(session.id, prompt)
                 main.post {
-                    task.status = "jalan (terkirim, menunggu tim)"
-                    task.steps.add(Step("opencode", "Perintah diterima server (prompt_async 204), agent mulai kerja…", now()))
+                    task.status = "jalan (terkirim, menunggu tim)"; task.ackState = "terkirim"
+                    addStepOnce(task, "opencode", "Perintah diterima server (prompt_async 204), agent mulai kerja…")
                     saveTasks()
                 }
                 pollOpencode(client, task, session.id)
@@ -1573,24 +1757,24 @@ class AppState(private val context: Context) {
     }
 
     /** Perintah asli via krum-gateway: semua mode (tim/Muse/jcode/opencode). */
-    private fun sendGateway(m: Mode, prompt: String, image: PendingImage? = null) {
-        val shownPrompt = when {
-            image == null -> prompt
-            prompt.isBlank() -> "📷 Foto"
-            else -> "📷 $prompt"
-        }
-        // v1.8.3 ack instan: pesan user + status "mengirim" tampil
-        // optimistis SEKARANG, tidak menunggu POST/polling pertama.
+    private fun sendGateway(
+        m: Mode, prompt: String, image: PendingImage? = null,
+        existing: TaskItem? = null,
+    ) {
+        // v1.8.3 ack instan + v1.8.6: task ack antre dipakai lagi,
+        // status lokal -> terkirim saat ack gateway balik.
         val memberIdx = laneIdx(m)
         val conv = convOf(m)
-        val task = TaskItem(
-            System.currentTimeMillis(), shownPrompt, m.label,
+        val task = existing ?: TaskItem(
+            System.currentTimeMillis(), shownPrompt(prompt, image), m.label,
             "jalan (mengirim…)", System.currentTimeMillis(), real = true,
             hasImage = image != null, imageThumb = image?.thumb, convId = conv,
         )
-        tasks.add(0, task)
-        task.steps.add(Step(MEMBERS[memberIdx].name,
-            "Mengirim perintah ke gateway (sesi ${modeShortLabel(m)})…", now()))
+        task.status = "jalan (mengirim…)"; task.ackState = "lokal"; task.convId = conv
+        if (task.clientMsgId.isBlank()) task.clientMsgId = newClientMsgId()
+        if (existing == null) tasks.add(0, task)
+        addStepOnce(task, MEMBERS[memberIdx].name,
+            "Mengirim perintah ke gateway (sesi ${modeShortLabel(m)})…")
         setLaneRunning(memberIdx, true)
         memberStatus[memberIdx] = "kerja"
         val modeKey = when (m) {
@@ -1601,16 +1785,16 @@ class AppState(private val context: Context) {
             try {
                 val client = gwClient()
                 val gw = when (m) {
-                    Mode.JCODE -> client.createTask(modeKey, prompt, model = jcodeModel.ifBlank { null }, sessionId = conv)
-                    Mode.OPENCODE -> client.createTask(modeKey, prompt, model = opencodeModel.ifBlank { null }, sessionId = conv)
+                    Mode.JCODE -> client.createTask(modeKey, prompt, model = jcodeModel.ifBlank { null }, sessionId = conv, clientMsgId = task.clientMsgId)
+                    Mode.OPENCODE -> client.createTask(modeKey, prompt, model = opencodeModel.ifBlank { null }, sessionId = conv, clientMsgId = task.clientMsgId)
                     Mode.TEAM -> client.createTask(
                         modeKey, prompt,
                         models = mapOf(
                             "jcode" to jcodeModel, "opencode" to opencodeModel,
                         ).filterValues { it.isNotBlank() },
-                        image = image?.image, sessionId = conv,
+                        image = image?.image, sessionId = conv, clientMsgId = task.clientMsgId,
                     )
-                    Mode.CLAUDE -> client.createTask(modeKey, prompt, image = image?.image, sessionId = conv)
+                    Mode.CLAUDE -> client.createTask(modeKey, prompt, image = image?.image, sessionId = conv, clientMsgId = task.clientMsgId)
                 }
                 task.sessionId = gw.id
                 if (gw.sessionId.isNotBlank()) task.convId = gw.sessionId
@@ -1623,15 +1807,19 @@ class AppState(private val context: Context) {
                 main.post {
                     gwState = "terhubung"
                     if (gw.sessionId.isNotBlank() && convOf(m) == conv) setConv(m, gw.sessionId)
+                    // Rekonsiliasi dedupe: id gateway ini hanya boleh
+                    // dipegang satu task lokal (ack lokal = task ini).
+                    tasks.removeAll { it !== task && it.sessionId == gw.id }
                     // Ack asli dari gateway: bedakan dari optimistis.
                     if (task.status.startsWith("jalan")) {
+                        task.ackState = "terkirim"
                         task.status = if (gw.status == "queued")
                             "jalan (antre di lane ${laneName(memberIdx)})"
                         else "jalan (terkirim, menunggu tim)"
-                        task.steps.add(Step(MEMBERS[memberIdx].name,
+                        addStepOnce(task, MEMBERS[memberIdx].name,
                             if (gw.status == "queued")
                                 "Gateway menerima tugas, antre di lane ${laneName(memberIdx)} (lane lain tetap jalan)…"
-                            else "Gateway menerima tugas, ${modeShortLabel(m)} mulai kerja…", now()))
+                            else "Gateway menerima tugas, ${modeShortLabel(m)} mulai kerja…")
                         saveTasks()
                     }
                 }
@@ -1640,7 +1828,7 @@ class AppState(private val context: Context) {
             } catch (e: Exception) {
                 main.post {
                     gwState = "gagal"; gwError = e.message ?: "gagal"
-                    task.status = "gagal (asli)"
+                    task.status = "gagal (asli)"; task.ackState = "gagal"
                     task.steps.add(Step(MEMBERS[memberIdx].name, "Gagal: " + e.message, now()))
                     memberStatus[memberIdx] = "offline"; setLaneRunning(memberIdx, false); saveTasks()
                     maybeSendQueued()
@@ -1723,25 +1911,18 @@ class AppState(private val context: Context) {
                             "jalan (antre di lane ${laneName(memberIdx)})" else "jalan (asli)"
                     }
                 }
-                // Steps server kosong di awal: jangan hapus ack
-                // optimistis/terkirim yang sudah tampil. Steps sama
-                // persis: jangan rebuild (hindari churn recompose).
-                if (snap.steps.isNotEmpty()) {
-                    val mapped = snap.steps.map { st ->
-                        val who = when (st.who) {
-                            "Muse" -> "Muse"; "jcode" -> "jcode"
-                            "opencode" -> "opencode"; else -> st.who
-                        }
-                        Step(who, st.text, fmtTime(st.ts))
-                    }
-                    val same = task.steps.size == mapped.size &&
-                        task.steps.zip(mapped).all { (a, b) -> a.who == b.who && a.text == b.text }
-                    if (!same) {
-                        task.steps.clear()
-                        task.steps.addAll(mapped)
-                        saveTasks() // checkpoint lokal ikut tiap fase baru
-                    }
+                // v1.8.6 rekonsiliasi: ack lokal dipertahankan,
+                // steps server didedupe (mergeServerSteps).
+                if (task.ackState == "lokal" || task.ackState == "antre") {
+                    task.ackState = "terkirim"
                 }
+                mergeServerSteps(task, snap.steps.map { st ->
+                    val who = when (st.who) {
+                        "Muse" -> "Muse"; "jcode" -> "jcode"
+                        "opencode" -> "opencode"; else -> st.who
+                    }
+                    Step(who, st.text, fmtTime(st.ts))
+                })
             }
             if (gw.status != "running" && gw.status != "queued") {
                 main.post {
@@ -1873,6 +2054,7 @@ class AppState(private val context: Context) {
                 o.put("hasImage", t.hasImage); o.put("convId", t.convId)
                 o.put("checkpointAt", t.checkpointAt); o.put("checkpointPhase", t.checkpointPhase)
                 o.put("lastError", t.lastError); o.put("checkpointDismissed", t.checkpointDismissed)
+                o.put("ackState", t.ackState); o.put("clientMsgId", t.clientMsgId)
                 val steps = JSONArray()
                 for (s in t.steps) {
                     val so = JSONObject()
@@ -1903,6 +2085,8 @@ class AppState(private val context: Context) {
                     checkpointPhase = o.optString("checkpointPhase"),
                     lastError = o.optString("lastError"),
                     checkpointDismissed = o.optBoolean("checkpointDismissed", false),
+                    ackState = o.optString("ackState", ""),
+                    clientMsgId = o.optString("clientMsgId", ""),
                 )
                 val steps = o.optJSONArray("steps")
                 if (steps != null) {
@@ -1912,6 +2096,14 @@ class AppState(private val context: Context) {
                     }
                 }
                 tasks.add(t)
+            }
+            // Dedupe riwayat tersimpan: satu id gateway / clientMsgId
+            // = satu bubble (ack lokal yang sudah rekonsiliasi).
+            val seenGw = mutableSetOf<String>(); val seenCm = mutableSetOf<String>()
+            tasks.removeAll { t ->
+                val gwDup = !t.sessionId.isNullOrBlank() && !seenGw.add(t.sessionId!!)
+                val cmDup = t.clientMsgId.isNotBlank() && !seenCm.add(t.clientMsgId)
+                gwDup || cmDup
             }
         } catch (_: Exception) {
         }
@@ -2609,7 +2801,8 @@ fun TeamScreen(state: AppState) {
 fun PlanQueueCard(state: AppState) {
     val actives = (0..2).mapNotNull { idx ->
         state.tasks.firstOrNull {
-            (it.status.startsWith("jalan") || it.status == "menunggu koneksi") &&
+            it.ackState != "antre" &&
+                (it.status.startsWith("jalan") || it.status == "menunggu koneksi") &&
                 state.laneIdx(Mode.entries.firstOrNull { m -> m.label == it.mode } ?: Mode.TEAM) == idx
         }
     }
@@ -2638,7 +2831,8 @@ fun PlanQueueCard(state: AppState) {
                 )
             }
             Spacer(Modifier.height(8.dp))
-            if (active == null && state.queue.isEmpty()) {
+            if (active == null && state.queue.isEmpty() &&
+                state.gwLanes.none { it?.state == "working" || (it?.queued ?: 0) > 0 }) {
                 Text(
                     "Belum ada rencana jalan atau antrean. Kirim perintah di tab Tugas — langkah agent tampil di sini sebagai checklist dan sebagai Trace di chat.",
                     color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
@@ -2676,18 +2870,84 @@ fun PlanQueueCard(state: AppState) {
                     }
                 }
             }
-            if (state.queue.isNotEmpty()) {
+            // Antrean per lane v1.8.6: dikelompokkan per lane
+            // (nomor urut di dalam lane-nya), Stop per lane hanya
+            // menghentikan lane itu — lane lain tetap jalan.
+            for (idx in 0..2) {
+                val laneQueue = state.queue.filter { state.laneIdx(it.mode) == idx }
+                val laneActive = actives.firstOrNull {
+                    state.laneIdx(Mode.entries.firstOrNull { m -> m.label == it.mode } ?: Mode.TEAM) == idx
+                }
+                // Data gateway nyata (GET /status): antrean server
+                // bisa ada walau antrean lokal kosong (sesi lain).
+                val gwLane = state.gwLanes[idx]
+                val gwQueued = gwLane?.queued ?: 0
+                val gwBusy = gwLane?.state == "working" || gwQueued > 0
+                if (laneQueue.isEmpty() && laneActive == null && !gwBusy) continue
+                val repMode = laneQueue.firstOrNull()?.mode
+                    ?: Mode.entries.firstOrNull { it.label == laneActive?.mode }
+                    ?: listOf(Mode.TEAM, Mode.JCODE, Mode.OPENCODE)[idx]
                 Spacer(Modifier.height(8.dp))
-                Text("Antrean per lane", color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                state.queue.forEachIndexed { i, qcmd -> val qm = qcmd.mode; val qp = qcmd.prompt
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Lane ${state.laneName(idx)}" +
+                            (if (laneActive != null || gwBusy) " · kerja" else " · bebas") +
+                            (if (laneQueue.isNotEmpty()) " · ${laneQueue.size} antre lokal" else "") +
+                            (if (gwQueued > 0) " · $gwQueued antre gateway" else ""),
+                        color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        color = Red.copy(alpha = 0.14f), shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Red.copy(alpha = 0.45f)),
+                        modifier = Modifier.clickable { state.stopLane(repMode) },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(painterResource(R.drawable.ic_stop),
+                                "Stop lane ${state.laneName(idx)} saja", tint = Red,
+                                modifier = Modifier.size(11.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Stop lane ini", color = Red, fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                if (gwLane != null && gwLane.currentTask.isNotBlank() && laneActive == null) {
+                    Text("Gateway: ${gwLane.currentStatus.ifBlank { "kerja" }} — ${gwLane.currentTask}",
+                        color = Amber, fontSize = 11.sp, lineHeight = 15.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                gwLane?.queuedTasks?.forEach { q ->
+                    Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
+                        Icon(painterResource(R.drawable.ic_clock), null, tint = EmberLight,
+                            modifier = Modifier.size(13.dp).padding(top = 1.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text("gateway #${q.position}: ${q.prompt}",
+                            color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                laneQueue.forEachIndexed { i, qcmd ->
                     Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
                         Icon(painterResource(R.drawable.ic_clock), null, tint = Amber,
                             modifier = Modifier.size(13.dp).padding(top = 1.dp))
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            "${i + 1}. ke ${modeShort(qm)}: $qp",
+                            "${i + 1}. ${modeShort(qcmd.mode)}: " +
+                                (if (qcmd.image != null) "📷 " else "") +
+                                qcmd.prompt.ifBlank { "Foto" },
                             color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            painterResource(R.drawable.ic_close),
+                            "Batalkan antrean lane ${state.laneName(idx)} ini", tint = Amber,
+                            modifier = Modifier.size(14.dp)
+                                .clickable { state.cancelQueued(qcmd) }.padding(1.dp),
                         )
                     }
                 }
@@ -3089,7 +3349,8 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                         Spacer(Modifier.width(4.dp))
                         PulseDot(if (sel) OnEmber else Amber, 6)
                     }
-                    val qn = state.queue.count { it.mode == m }
+                    val qn = state.queue.count { it.mode == m } +
+                        if (m == Mode.CLAUDE) 0 else (state.gwLanes[state.laneIdx(m)]?.queued ?: 0)
                     if (qn > 0) {
                         Spacer(Modifier.width(3.dp))
                         Text("+$qn", color = if (sel) OnEmber else Amber,
@@ -3237,7 +3498,7 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
             }
         }
 
-        // Kartu checkpoint v1.8.5: progres + error terakhir + ringkasan
+        // Kartu checkpoint v1.8.6: panel riwayat buka-tutup, default ringkas
         // sebelum lanjut, aksi Lanjutkan/Ulangi/Batalkan (usulan owner).
         val cpTask = ordered.lastOrNull {
             it.real && !it.sessionId.isNullOrBlank() && !it.checkpointDismissed &&
@@ -3269,6 +3530,41 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                 Text(state.laneNote, color = Amber, fontSize = 11.sp, lineHeight = 14.sp,
                     modifier = Modifier.padding(bottom = 6.dp))
             }
+            val myQueue = state.queue.filter { it.mode == state.mode }
+            if (myQueue.isNotEmpty()) {
+                Text(
+                    "Antrean lane ${modeShort(state.mode)} · ${myQueue.size} — urutan kirim lane ini saja",
+                    color = Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+            val gwLaneNow = state.gwLanes[state.laneIdx(state.mode)]
+            if (gwLaneNow != null && (gwLaneNow.queued > 0 || gwLaneNow.state == "working")) {
+                Text(
+                    "Gateway lane ${state.laneName(state.laneIdx(state.mode))}: " +
+                        (if (gwLaneNow.state == "working") "kerja" else "siap") +
+                        (if (gwLaneNow.queued > 0) " · ${gwLaneNow.queued} antre di gateway" else "") +
+                        " — Stop membatalkan jalan+antre lane ini saja",
+                    color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+                gwLaneNow.queuedTasks.take(3).forEach { q ->
+                    Text("  gateway #${q.position}: ${q.prompt}", color = Faint, fontSize = 10.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 2.dp))
+                }
+            }
+            val otherQueue = state.queue.filter { it.mode != state.mode }
+            if (otherQueue.isNotEmpty()) {
+                Text(
+                    "Lane lain: " + (0..2).mapNotNull { idx ->
+                        val n = otherQueue.count { state.laneIdx(it.mode) == idx }
+                        if (n > 0) "${state.laneName(idx)} $n antre" else null
+                    }.joinToString(", ") + " (tidak ikut Stop lane ini)",
+                    color = Faint, fontSize = 10.sp,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
             state.queue.withIndex().filter { it.value.mode == state.mode }
                 .forEachIndexed { pos, (qi, qcmd) ->
                 val qm = qcmd.mode; val qp = qcmd.prompt
@@ -3278,8 +3574,12 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                         .clickable {
                             if (state.draft.isBlank() && state.pendingImage == null) {
+                                // Balik ke composer buat diedit: ack
+                                // antre-nya dicabut, bukan didobelkan.
                                 state.mode = qm; state.draft = qp
-                                state.pendingImage = qcmd.image; state.queue.removeAt(qi)
+                                state.pendingImage = qcmd.image
+                                state.queue.removeAt(qi)
+                                state.tasks.removeAll { it.id == qcmd.taskId }
                             }
                         },
                 ) {
@@ -3292,7 +3592,8 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                         )
                         Icon(
                             painterResource(R.drawable.ic_close), "Batalkan antrean", tint = Amber,
-                            modifier = Modifier.size(16.dp).clickable { state.queue.removeAt(qi) }.padding(2.dp),
+                            modifier = Modifier.size(16.dp)
+                                .clickable { state.cancelQueued(qcmd) }.padding(2.dp),
                         )
                     }
                 }
@@ -3411,7 +3712,7 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                                     Icon(painterResource(R.drawable.ic_stop),
                                         "Stop ${modeShort(state.mode)}", tint = Red, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Stop", color = Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("Stop ${modeShort(state.mode)}", color = Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                             Spacer(Modifier.width(8.dp))
@@ -3480,6 +3781,14 @@ private fun UserBubble(t: TaskItem) {
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!t.real) { Chip("DEMO", EmberLight); Spacer(Modifier.width(5.dp)) }
+                // Ack v1.8.6: keadaan kirim kelihatan di bubble-nya.
+                when (t.ackState) {
+                    "antre" -> { Chip("ANTRE LOKAL", Amber); Spacer(Modifier.width(5.dp)) }
+                    "lokal" -> { Chip("MENGIRIM…", Amber); Spacer(Modifier.width(5.dp)) }
+                    "terkirim" -> { Chip("TERKIRIM", Green); Spacer(Modifier.width(5.dp)) }
+                    "gagal" -> { Chip("BELUM TERKIRIM", Red); Spacer(Modifier.width(5.dp)) }
+                    "batal" -> { Chip("DIBATALKAN", Red); Spacer(Modifier.width(5.dp)) }
+                }
                 Text(
                     SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date(t.createdAt)),
                     color = Faint, fontSize = 10.sp,
@@ -3654,10 +3963,12 @@ private fun TaskFooter(t: TaskItem, copied: Boolean, onCopy: () -> Unit, onRetry
 }
 
 
-/** Kartu checkpoint & pemulihan sesi (v1.8.5): progres fase terakhir,
- *  error terakhir, ringkasan langkah terakhir buat owner nilai
- *  SEBELUM lanjut. Aksi: Lanjutkan dari checkpoint (agent verifikasi
- *  ringkasan dulu) / Ulangi / Batalkan. Tanpa auto-merge/rilis. */
+/** Kartu checkpoint & pemulihan sesi (v1.8.5, panel riwayat
+ *  buka-tutup v1.8.6): default RINGKAS satu-dua baris (fase, waktu,
+ *  langkah terakhir) biar chat tidak ketutup panel; tap header /
+ *  "Riwayat" buat buka riwayat langkah + error terakhir. Aksi
+ *  Lanjutkan / Ulangi / Batalkan SELALU tampil, ringkas maupun
+ *  terbuka. Tanpa auto-merge/rilis. */
 @Composable
 private fun CheckpointCard(state: AppState, t: TaskItem) {
     val runningTask = t.status.startsWith("jalan") || t.status == "menunggu koneksi"
@@ -3667,13 +3978,18 @@ private fun CheckpointCard(state: AppState, t: TaskItem) {
             t.status.startsWith("terputus") -> "terputus"; else -> t.status
         }
     }
+    var expanded by remember(t.id, t.sessionId) { mutableStateOf(false) }
     Surface(
         color = Surface1, shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, if (runningTask) Amber.copy(alpha = 0.45f) else EmberLight.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(painterResource(R.drawable.ic_clock), null, tint = EmberLight, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Checkpoint · $phase", color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -3684,24 +4000,56 @@ private fun CheckpointCard(state: AppState, t: TaskItem) {
                 }
                 Spacer(Modifier.weight(1f))
                 Text("${t.steps.size} langkah", color = Muted, fontSize = 11.sp)
+                Spacer(Modifier.width(6.dp))
+                Text(if (expanded) "Tutup riwayat" else "Riwayat",
+                    color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Icon(painterResource(R.drawable.ic_chevron_down),
+                    if (expanded) "Tutup riwayat checkpoint" else "Buka riwayat checkpoint",
+                    tint = EmberLight, modifier = Modifier.size(15.dp))
             }
-            Spacer(Modifier.height(4.dp))
-            Text(t.prompt.replace("\n", " ").take(120), color = Muted, fontSize = 11.sp,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val summary = t.steps.takeLast(3)
-            if (summary.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                for (st in summary) {
-                    Text("• ${st.who}: ${st.text.replace("\n", " ").take(110)}",
-                        color = Faint, fontSize = 11.sp, lineHeight = 14.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!expanded) {
+                // Ringkas: perintah + langkah terakhir, satu baris.
+                val last = t.steps.lastOrNull()
+                Text(
+                    t.prompt.replace("\n", " ").take(90) +
+                        (if (last != null) " — ${last.who}: ${last.text.replace("\n", " ").take(70)}" else ""),
+                    color = Muted, fontSize = 11.sp, lineHeight = 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (t.lastError.isNotBlank() && !runningTask) {
+                    Text("Error terakhir: ${t.lastError.take(90)}", color = Red,
+                        fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-            }
-            if (t.lastError.isNotBlank() && !runningTask) {
+            } else {
                 Spacer(Modifier.height(4.dp))
-                Text("Error terakhir: ${t.lastError.take(180)}", color = Red,
-                    fontSize = 11.sp, lineHeight = 14.sp, maxLines = 3,
-                    overflow = TextOverflow.Ellipsis)
+                Text(t.prompt.replace("\n", " ").take(160), color = Muted, fontSize = 11.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (t.steps.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Column(
+                        Modifier.heightIn(max = 180.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        for (st in t.steps) {
+                            Text("• ${st.who} ${st.time}: ${st.text.replace("\n", " ").take(180)}",
+                                color = Faint, fontSize = 11.sp, lineHeight = 14.sp,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(vertical = 1.dp))
+                        }
+                    }
+                }
+                if (t.lastError.isNotBlank() && !runningTask) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("Error terakhir: ${t.lastError.take(180)}", color = Red,
+                        fontSize = 11.sp, lineHeight = 14.sp, maxLines = 3,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (runningTask) "Progres tersimpan tiap fase — app ditutup pun bisa dilanjutkan."
+                    else "Lanjutkan = agent verifikasi ringkasan di atas dulu, bukan asal jalan. Batalkan = tutup checkpoint ini.",
+                    color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
+                )
             }
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3726,11 +4074,6 @@ private fun CheckpointCard(state: AppState, t: TaskItem) {
                         else state.dismissCheckpoint(t)
                     }.padding(vertical = 4.dp))
             }
-            Text(
-                if (runningTask) "Progres tersimpan tiap fase — app ditutup pun bisa dilanjutkan."
-                else "Lanjutkan = agent verifikasi ringkasan di atas dulu, bukan asal jalan. Batalkan = tutup checkpoint ini.",
-                color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
-            )
         }
     }
 }
