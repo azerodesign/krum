@@ -141,6 +141,15 @@ import java.util.Date
 import java.util.Locale
 
 /*
+ * Krum v1.9.0 — markdown asli di pesan agent (heading, bold/italic,
+ * list+checkbox, quote, tabel, link tappable, code block monospace
+ * berlabel bahasa + tombol salin, inline code; parser native aman
+ * partial/streaming) + tool-use UI baru (kartu per jenis tool:
+ * terminal/file/edit/cari/web/diff/delegasi/rencana/izin, ikon +
+ * nama manusiawi, status jalan/sukses/gagal, argumen/hasil expand,
+ * durasi dari timestamp langkah, diff nyambung tab Diff).
+ * Basis v1.8.9 utuh, signing stabil.
+ *
  * Krum v1.8.9 — rilis atas perintah owner ("gas update"); slot
  * v1.8.8 terpakai rilis Diff/Approve asli, tiga upgrade ini naik
  * sebagai v1.8.9 (versionCode 18):
@@ -274,21 +283,21 @@ import java.util.Locale
 // elegan. Teks netral hangat (ivory/sand), status semantik diredam
 // (sage/merah bata/kuning madu) — bukan aksen kedua. Tanpa ungu/cyan,
 // tanpa gradient/glow dekoratif.
-private val Bg = Color(0xFF0B0908)          // obsidian
-private val Surface1 = Color(0xFF141110)
-private val Surface2 = Color(0xFF1C1815)
-private val Surface3 = Color(0xFF26201B)
-private val Border = Color(0xFF332A24)
-private val Fg = Color(0xFFF7F0E8)          // ivory hangat
-private val Muted = Color(0xFFB8A99A)
-private val Faint = Color(0xFF8A7D6F)
-private val Ember = Color(0xFFC75B12)       // orange elegant (fill)
-private val EmberLight = Color(0xFFE07A2F)  // orange elegant (teks/ikon)
-private val OnEmber = Color(0xFF1A0E04)     // teks di atas ember
-private val Accent = Color(0xFFD9B380)      // sand hangat (sekunder netral)
-private val Green = Color(0xFF86B06A)       // sage redam (status siap)
-private val Red = Color(0xFFE0655A)         // merah bata (status gagal)
-private val Amber = Color(0xFFE8A33D)       // madu (status kerja)
+val Bg = Color(0xFF0B0908)          // obsidian
+val Surface1 = Color(0xFF141110)
+val Surface2 = Color(0xFF1C1815)
+val Surface3 = Color(0xFF26201B)
+val Border = Color(0xFF332A24)
+val Fg = Color(0xFFF7F0E8)          // ivory hangat
+val Muted = Color(0xFFB8A99A)
+val Faint = Color(0xFF8A7D6F)
+val Ember = Color(0xFFC75B12)       // orange elegant (fill)
+val EmberLight = Color(0xFFE07A2F)  // orange elegant (teks/ikon)
+val OnEmber = Color(0xFF1A0E04)     // teks di atas ember
+val Accent = Color(0xFFD9B380)      // sand hangat (sekunder netral)
+val Green = Color(0xFF86B06A)       // sage redam (status siap)
+val Red = Color(0xFFE0655A)         // merah bata (status gagal)
+val Amber = Color(0xFFE8A33D)       // madu (status kerja)
 
 enum class Screen(val label: String, val icon: Int) {
     TEAM("Tim", R.drawable.ic_team),
@@ -446,7 +455,7 @@ class MentionVisualTransformation : VisualTransformation {
     }
 }
 
-data class Step(val who: String, val text: String, val time: String)
+data class Step(val who: String, val text: String, val time: String, val ts: Long = System.currentTimeMillis())
 
 data class TaskItem(
     val id: Long,
@@ -1922,7 +1931,7 @@ class AppState(private val context: Context) {
                                 "Muse" -> "Muse"; "jcode" -> "jcode"
                                 "opencode" -> "opencode"; else -> st.who
                             }
-                            Step(who, st.text, fmtTime(st.ts))
+                            Step(who, st.text, fmtTime(st.ts), st.ts)
                         })
                         // Dedupe: satu id gateway = satu task lokal.
                         tasks.removeAll { it !== task && it.sessionId == gw.id }
@@ -2173,7 +2182,7 @@ class AppState(private val context: Context) {
                         "Muse" -> "Muse"; "jcode" -> "jcode"
                         "opencode" -> "opencode"; else -> st.who
                     }
-                    Step(who, st.text, fmtTime(st.ts))
+                    Step(who, st.text, fmtTime(st.ts), st.ts)
                 })
             }
             if (gw.status != "running" && gw.status != "queued") {
@@ -2310,7 +2319,7 @@ class AppState(private val context: Context) {
                 val steps = JSONArray()
                 for (s in t.steps) {
                     val so = JSONObject()
-                    so.put("who", s.who); so.put("text", s.text); so.put("time", s.time)
+                    so.put("who", s.who); so.put("text", s.text); so.put("time", s.time); so.put("ts", s.ts)
                     steps.put(so)
                 }
                 o.put("steps", steps)
@@ -2344,7 +2353,7 @@ class AppState(private val context: Context) {
                 if (steps != null) {
                     for (j in 0 until steps.length()) {
                         val so = steps.getJSONObject(j)
-                        t.steps.add(Step(so.optString("who"), so.optString("text"), so.optString("time")))
+                        t.steps.add(Step(so.optString("who"), so.optString("text"), so.optString("time"), so.optLong("ts", t.createdAt)))
                     }
                 }
                 tasks.add(t)
@@ -3441,6 +3450,8 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var copiedKey by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Grup tool tugas jalan auto-expand; ini yang ditutup manual owner.
+    var closedActivity by remember { mutableStateOf<Set<String>>(emptySet()) }
     var composerFocused by remember { mutableStateOf(false) }
     // Key item chat yang sudah pernah tampil: stagger hanya sekali.
     val seenChatKeys = remember { mutableSetOf<String>() }
@@ -3703,9 +3714,25 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                       ChatItemEnter(row.key, index, animate = seenChatKeys.add(row.key)) {
                         when (row.kind) {
                             "user" -> UserBubble(state, row.task)
-                            "activity" -> ActivityChipRow(row, expanded.contains(row.key)) {
-                                expanded = if (expanded.contains(row.key)) expanded - row.key else expanded + row.key
-                            }
+                            "activity" -> ToolActivityGroup(
+                                steps = if (row.group.isNotEmpty()) row.group else listOfNotNull(row.step),
+                                taskRunning = row.task.status.startsWith("jalan"),
+                                expanded = expanded.contains(row.key) ||
+                                    (row.task.status.startsWith("jalan") &&
+                                        !closedActivity.contains(row.key)),
+                                onToggle = {
+                                    if (row.task.status.startsWith("jalan") &&
+                                        !expanded.contains(row.key)
+                                    ) {
+                                        closedActivity = if (closedActivity.contains(row.key))
+                                            closedActivity - row.key else closedActivity + row.key
+                                    } else {
+                                        expanded = if (expanded.contains(row.key))
+                                            expanded - row.key else expanded + row.key
+                                    }
+                                },
+                                onOpenDiff = { state.screen = Screen.DIFF },
+                            )
                             "agent" -> AgentBubble(row)
                             else -> TaskFooter(
                                 row.task,
@@ -4179,128 +4206,13 @@ private fun AgentBubble(row: ChatRow) {
                 shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
                 border = BorderStroke(1.dp, Border),
             ) {
-                Text(
-                    mentionAnnotated(
-                        s.text.removePrefix("Hasil: "),
-                        EmberLight, Ember.copy(alpha = 0.22f),
-                    ),
-                    color = Fg, fontSize = 14.sp, lineHeight = 20.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                // v1.9.0: pesan agent dirender markdown asli
+                // (heading/bold/list/quote/tabel/link/code+salin).
+                MarkdownText(
+                    s.text.removePrefix("Hasil: "),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                 )
             }
-        }
-    }
-}
-
-/** Klasifikasi langkah buat Trace: satu bentuk, ikon per jenis. */
-private fun traceKind(text: String): Pair<Int, String> {
-    val t = text.lowercase()
-    return when {
-        t.contains("minta izin") || t.contains("izin") && t.contains("approve") ->
-            R.drawable.ic_shield to "Confirmation"
-        text.startsWith("Tool:") || text.startsWith("…") || t.contains("tool") ->
-            R.drawable.ic_tool to "Tool"
-        t.contains("handoff") || t.contains("delegasi") || t.contains("diteruskan") ->
-            R.drawable.ic_branch to "Subagent"
-        t.contains("assign") || t.contains("rencana") || t.contains("plan") ->
-            R.drawable.ic_plan to "Plan"
-        else -> R.drawable.ic_spark to "Reasoning"
-    }
-}
-
-/**
- * Trace (pola AI Elements): semua langkah agent — reasoning, tool,
- * plan, subagent, confirmation — satu bentuk baris seragam yang bisa
- * dilipat. Header = ringkasan/status, isi = timeline vertikal.
- */
-@Composable
-private fun ActivityChipRow(row: ChatRow, expanded: Boolean, onToggle: () -> Unit) {
-    val steps = if (row.group.isNotEmpty()) row.group else listOfNotNull(row.step)
-    if (steps.isEmpty()) return
-    val running = row.task.status.startsWith("jalan")
-    val (headIcon, _) = traceKind(steps.last().text)
-    Column(Modifier.fillMaxWidth().padding(start = 44.dp)) {
-        Surface(
-            color = Surface1, shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, if (running) EmberLight.copy(alpha = 0.45f) else Border),
-            modifier = Modifier.fillMaxWidth().clickable { onToggle() },
-        ) {
-            Row(
-                Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    painterResource(headIcon), null,
-                    tint = if (running) EmberLight else Faint, modifier = Modifier.size(15.dp),
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    if (running) steps.last().text.replace("\n", " ").take(64)
-                    else "Trace · ${steps.size} langkah",
-                    color = if (running) Fg else Muted, fontSize = 11.sp,
-                    fontWeight = if (running) FontWeight.Bold else FontWeight.Normal,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (running) { PulseDot(Amber, 6); Spacer(Modifier.width(6.dp)) }
-                val chevRot by animateFloatAsState(
-                    targetValue = if (expanded) 90f else 0f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                    label = "traceChevron",
-                )
-                Icon(
-                    painterResource(R.drawable.ic_chevron),
-                    if (expanded) "Tutup trace" else "Lihat trace",
-                    tint = Faint,
-                    modifier = Modifier.size(14.dp)
-                        .graphicsLayer { rotationZ = chevRot },
-                )
-            }
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(
-                spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
-            ) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
-        ) {
-          Column {
-            Spacer(Modifier.height(4.dp))
-            Surface(
-                color = Surface1, shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, Border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                    steps.forEachIndexed { i, st ->
-                        val (icon, kind) = traceKind(st.text)
-                        Row(verticalAlignment = Alignment.Top) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Box(
-                                    Modifier.size(22.dp).clip(CircleShape)
-                                        .background(Surface2),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(painterResource(icon), null, tint = EmberLight, modifier = Modifier.size(12.dp))
-                                }
-                                if (i != steps.lastIndex) {
-                                    Box(Modifier.width(1.dp).height(14.dp).background(Border))
-                                }
-                            }
-                            Spacer(Modifier.width(9.dp))
-                            Column(Modifier.weight(1f).padding(bottom = 8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(kind, color = EmberLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("${st.who} · ${st.time}", color = Faint, fontSize = 10.sp)
-                                }
-                                Text(st.text, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
-                            }
-                        }
-                    }
-                }
-            }
-          }
         }
     }
 }
