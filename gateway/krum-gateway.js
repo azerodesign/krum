@@ -12,7 +12,8 @@
 // Env: KRUM_TOKEN (wajib, >=32 char), KRUM_PORT (7643),
 // KRUM_BOT_DIR (~/muse2bot), KRUM_STATE (tasks.json), KRUM_TEAM_STATE
 // (team.json: memori tim bersama + handoff + keputusan + file disentuh),
-// KRUM_MOLI_BIN (~/tools/bin/moli).
+// KRUM_MOLI_BIN (~/tools/bin/moli), KRUM_DEV_STATE (devtasks.json:
+// tugas pengembangan Krum dari panel Update Tim).
 //
 // Tool Moli (gateway v1.8.0, perintah owner "install buat krum"):
 // Moli (lexmount/moli, browser headless Rust) terpasang di VPS gateway
@@ -46,6 +47,22 @@
 // VPS lain tidak memegang file-nya; ketua bisa delegasikan
 // deskripsi/temuan dari gambar).
 //
+// Update Tim (v1.8.2): tim bisa mengembangkan Krum sendiri lewat
+// tugas pengembangan terstruktur dari app:
+//   POST /dev/tasks {kind: fitur|fix|update, title, detail}
+//     -> tugas tim (mode team ke Muse ketua) + status jujur:
+//        antre (pipa mati, belum dikirim) -> kerja -> verifikasi
+//        (tugas verifikasi Muse terpisah, vonis LULUS/PERLU
+//        PERBAIKAN) -> siap_rilis (menunggu persetujuan owner)
+//        atau gagal (error/verdict apa adanya, tidak dikarang).
+//   GET  /dev/tasks | /dev/tasks/:id | /dev/info (changelog +
+//        status build/tugas pengembangan terakhir dari data nyata)
+//   POST /dev/tasks/:id/approve {decision: approve|reject, note?}
+//        HANYA dari siap_rilis. Approve = owner mengizinkan tim
+//        menyiapkan branch/PR/release DRAFT (tugas lanjutan);
+//        publikasi rilis/tag/merge/install final TETAP keputusan
+//        owner manual (updater in-app), tidak ada endpoint publish.
+//        Reject dicatat, tidak ada tugas yang jalan.
 // Pairing (v1.3.0): owner TIDAK menempel token permanen di HP.
 // `node krum-gateway.js pair-code [menit]` membuat kode 6 angka sekali
 // pakai (hash sha256 di pair.json chmod 600, expiry default 10 menit,
@@ -67,6 +84,7 @@ const BOT_DIR = process.env.KRUM_BOT_DIR || path.join(os.homedir(), 'muse2bot')
 const STATE_FILE = process.env.KRUM_STATE || path.join(__dirname, 'tasks.json')
 const TEAM_FILE = process.env.KRUM_TEAM_STATE || path.join(__dirname, 'team.json')
 const PROPOSALS_FILE = process.env.KRUM_PROPOSALS_STATE || path.join(__dirname, 'proposals.json')
+const DEV_FILE = process.env.KRUM_DEV_STATE || path.join(__dirname, 'devtasks.json')
 if (process.argv[2] === 'pair-code') {
   const mins = Math.min(60, Math.max(1, Number(process.argv[3]) || 10))
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0')
@@ -88,7 +106,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.8.0'
+const VERSION = '1.8.2'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -482,7 +500,8 @@ function runClaude(task) {
   appendJsonl(F.queue, item)
   step(task, 'Muse', 'Perintah masuk antrean Muse (ketua tim), nunggu watcher…')
   const seenProg = new Set()
-  const deadline = Date.now() + TIMEOUT_MS.Muse
+  const waitMs = (task.mode === 'dev' || task.mode === 'dev-release') ? 45 * 60_000 : TIMEOUT_MS.Muse
+  const deadline = Date.now() + waitMs
   const timer = setInterval(() => {
     for (const r of readJsonl(F.outbox)) {
       if (r.id === task.id && (r.answer || r.text)) {
@@ -496,7 +515,7 @@ function runClaude(task) {
     }
     if (Date.now() > deadline) {
       clearInterval(timer); task.status = 'failed'
-      task.error = 'Muse tidak menjawab dalam 15 menit (watcher sibuk/mati?)'
+      task.error = 'Muse tidak menjawab dalam ' + Math.round(waitMs / 60000) + ' menit (watcher sibuk/mati?)'
       step(task, 'Muse', task.error); save()
     }
   }, 2000)
@@ -542,7 +561,7 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
   const task = {
     id, lane, mode, prompt, model: model || null, models: models || null, status: 'running',
     parentTaskId: meta?.parentTaskId || null, handoffId: meta?.handoffId || null,
-    from: meta?.from || null,
+    from: meta?.from || null, devTaskId: meta?.devTaskId || null,
     // Meta lampiran buat app (tanpa path server); path hanya di
     // wrappedPrompt antrean Muse buat bridge-media + muse.read.
     attachment: attachment ? { name: attachment.name, mime: attachment.mime, bytes: attachment.bytes } : null,
@@ -645,6 +664,107 @@ const pubProposal = (pr) => {
 }
 saveProposals()
 
+// --- Update Tim (v1.8.2): tugas pengembangan terstruktur ---
+// Status HANYA bergerak dari keadaan nyata tugas tim di bawahnya
+// (tasks.json) + tugas verifikasi Muse; tidak ada status karangan.
+const DEV_KINDS = ['fitur', 'fix', 'update']
+const DEV_CHANGELOG = [
+  { version: '1.8.2', notes: 'Panel Update Tim gabung Usulan Update tim: minta tim mengembangkan Krum (fitur/fix/update), status antre/kerja/verifikasi/siap rilis, approve/reject owner, riwayat versi + status build terakhir. Notifikasi kerja tim + polling tahan putus.' },
+  { version: '1.8.1', notes: 'Fix crash v1.8.0: resource coroutines/kotlin_builtins + meta-data startup di build manual, photo picker di root.' },
+  { version: '1.8.0', notes: 'Usulan Update tim approve/reject di app + attachment foto di basis orange/obsidian; panel Update Tim: versi + cek update, riwayat versi, status build terakhir, minta tim mengembangkan Krum (fitur/fix/update) sebagai tugas terstruktur, status antre/kerja/verifikasi/siap rilis/gagal, persetujuan owner sebelum rilis draft. Tool Moli di gateway buat tim.' },
+  { version: '1.7.0', notes: 'Attachment foto dari composer Tugas ke Tim/Muse (photo picker, resize di HP, validasi magic bytes di gateway).' },
+  { version: '1.6.0', notes: 'Memori tim bersama, handoff + verifikasi otomatis, presence, satu thread tim, konteks Krum ke semua lane, usulan update oleh tim.' },
+  { version: '1.5.0', notes: 'Updater dalam app (cek GitHub Releases, verifikasi tanda tangan stabil, install via installer sistem) + model picker per agent.' },
+  { version: '1.4.0', notes: 'Layar Tugas jadi chat, Sesi ala daftar kontak, antre perintah lokal.' },
+  { version: '1.3.0', notes: 'Semua lane asli via krum-gateway (HTTPS token-gated), pairing kode 6 angka.' },
+]
+let devTasks = []
+try { const d = JSON.parse(fs.readFileSync(DEV_FILE, 'utf8')); if (Array.isArray(d)) devTasks = d } catch {}
+function saveDev() {
+  devTasks = devTasks.slice(-50)
+  const tmp = DEV_FILE + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(devTasks), { mode: 0o600 })
+  fs.renameSync(tmp, DEV_FILE)
+}
+const pubDev = (d) => ({
+  id: d.id, kind: d.kind, title: d.title, detail: d.detail, status: d.status,
+  phase: d.phase || 'kerja', taskId: d.taskId || null, verifyTaskId: d.verifyTaskId || null,
+  result: d.result || null, error: d.error || null, verdict: d.verdict || null,
+  approval: d.approval || { state: 'menunggu', note: null, ts: null },
+  createdAt: d.createdAt, updatedAt: d.updatedAt,
+})
+function devPrompt(d) {
+  return '[TUGAS PENGEMBANGAN KRUM id=' + d.id + ' jenis=' + d.kind + ']\n' +
+    'Owner Wildan minta tim mengembangkan aplikasi Krum sendiri dari panel Update Tim.\n' +
+    'Judul: ' + d.title + '\nDetail: ' + (d.detail || '(tanpa detail tambahan)') + '\n' +
+    'Kamu ketua: pecah tugas, delegasikan implementasi ke jcode/opencode bila cocok ' +
+    '(queue-tool agent-ask --krum), verifikasi hasil mereka, lalu satu laporan rapi: ' +
+    'perubahan nyata (file), bukti verifikasi (build/CI/test + versi draft bila ada), ' +
+    'risiko/sisa kerja. Gagal = bilang gagal + sebabnya.\n' +
+    'ATURAN RILIS: kamu BOLEH menyiapkan branch/PR/release DRAFT + APK lokal. DILARANG ' +
+    'publish rilis publik, push tag rilis, merge ke main, atau install final tanpa ' +
+    'persetujuan owner di panel Update Tim. Setelah laporanmu, gateway menjalankan ' +
+    'verifikasi terpisah dan owner yang memutuskan approve/reject di app.'
+}
+function dispatchDev(d) {
+  const t = createTask('Muse', devPrompt(d), 'dev', null, null, { devTaskId: d.id })
+  d.taskId = t.id; d.status = 'kerja'; d.updatedAt = Date.now(); saveDev()
+  return d
+}
+function syncDev() {
+  let dirty = false
+  for (const d of devTasks) {
+    if (d.status === 'antre' && pipeAlive()) { dispatchDev(d); dirty = true; continue }
+    if (d.status === 'kerja') {
+      const t = tasks.find((x) => x.id === d.taskId)
+      if (!t) { d.status = 'gagal'; d.error = 'tugas tim di bawahnya tidak ketemu di gateway (state hilang?)'; d.updatedAt = Date.now(); dirty = true }
+      else if (t.status === 'failed') { d.status = 'gagal'; d.error = t.error || 'tugas tim gagal'; d.updatedAt = Date.now(); dirty = true }
+      else if (t.status === 'done') {
+        d.result = String(t.result || '').slice(0, 8000)
+        const vt = createTask('Muse',
+          'VERIFIKASI TUGAS PENGEMBANGAN KRUM id=' + d.id + ' (jenis=' + d.kind + ', judul: ' + d.title + '). ' +
+          'Periksa laporan tim di bawah terhadap permintaan owner. Baris PERTAMA jawabanmu wajib persis ' +
+          '"LULUS" atau "PERLU PERBAIKAN", lalu alasan ringkas + bukti yang kamu cek sendiri (file/build/CI bila bisa). ' +
+          'Jangan delegasikan ulang, jangan publish apa pun.\nPermintaan: ' + (d.detail || d.title) +
+          '\nLaporan tim: ' + String(t.result || '').slice(0, 4000),
+          'verify', null, null, { devTaskId: d.id })
+        d.verifyTaskId = vt.id; d.status = 'verifikasi'; d.updatedAt = Date.now(); dirty = true
+      }
+    } else if (d.status === 'verifikasi') {
+      const vt = tasks.find((x) => x.id === d.verifyTaskId)
+      if (!vt) { d.status = 'gagal'; d.error = 'tugas verifikasi tidak ketemu di gateway (state hilang?)'; d.updatedAt = Date.now(); dirty = true }
+      else if (vt.status === 'failed') { d.status = 'gagal'; d.error = 'verifikasi gagal jalan: ' + (vt.error || ''); d.updatedAt = Date.now(); dirty = true }
+      else if (vt.status === 'done') {
+        d.verdict = String(vt.result || '').slice(0, 4000)
+        const first = d.verdict.split('\n').map((l) => l.trim()).find(Boolean) || ''
+        if (/^LULUS\b/i.test(first)) d.status = 'siap_rilis'
+        else { d.status = 'gagal'; d.error = 'verifikasi: ' + snip(d.verdict, 400) }
+        d.updatedAt = Date.now(); dirty = true
+      }
+    }
+  }
+  if (dirty) saveDev()
+}
+setInterval(() => { try { syncDev() } catch (e) { console.error('syncDev', e.message) } }, 3000)
+function devInfo() {
+  syncDev()
+  const last = [...devTasks].reverse().find((d) => d.status === 'siap_rilis' || d.status === 'gagal') || devTasks.at(-1) || null
+  const counts = {}
+  for (const d of devTasks) counts[d.status] = (counts[d.status] || 0) + 1
+  return {
+    ok: true, version: VERSION, devTasks: true, kinds: DEV_KINDS,
+    statuses: ['antre', 'kerja', 'verifikasi', 'siap_rilis', 'gagal'],
+    changelog: DEV_CHANGELOG, counts,
+    lastBuild: last ? {
+      devTaskId: last.id, kind: last.kind, title: last.title, status: last.status,
+      phase: last.phase || 'kerja', approval: last.approval?.state || 'menunggu',
+      summary: snip(last.verdict || last.result || last.error, 300), updatedAt: last.updatedAt,
+    } : null,
+    rule: 'Tim boleh usulkan/siapkan build draft; rilis publik/tag/merge/install final tetap persetujuan owner. Tidak ada endpoint publish di gateway.',
+  }
+}
+
+
 // --- HTTP: token auth timing-safe + rate limit per IP ---
 const hits = new Map()
 function rateLimited(ip, bucket, max) {
@@ -669,6 +789,7 @@ const pubTask = (t) => ({
   models: t.models || null, status: t.status,
   steps: t.steps, result: t.result, error: t.error,
   parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null,
+  devTaskId: t.devTaskId || null,
   attachment: t.attachment || null,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
 })
@@ -735,7 +856,7 @@ const server = http.createServer((req, res) => {
     return send(res, 200, { ok: true, version: VERSION, source: 'kurasi RawRouter gateway (diverifikasi dari opencode models + config jcode di VPS agent 2026-12-22); model custom boleh', lanes: MODELS })
   }
   if (route === '/status' && req.method === 'GET') {
-    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
+    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, devTasks: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
   }
   if (route === '/moli' && req.method === 'GET') {
     return send(res, 200, {
@@ -755,6 +876,69 @@ const server = http.createServer((req, res) => {
       if (!o.url) return send(res, 400, { error: 'url wajib' })
       const r = await runMoli(o.url, mode, o.timeoutMs)
       send(res, r.status, r.body)
+    })
+    return
+  }
+  if (route === '/dev/info' && req.method === 'GET') return send(res, 200, devInfo())
+  if (route === '/dev/tasks' && req.method === 'GET') {
+    syncDev()
+    return send(res, 200, { ok: true, version: VERSION, tasks: [...devTasks].reverse().slice(0, 30).map(pubDev) })
+  }
+  const dm = route.match(/^\/dev\/tasks\/([A-Za-z0-9_-]+)$/)
+  if (dm && req.method === 'GET') {
+    syncDev()
+    const d = devTasks.find((x) => x.id === dm[1])
+    return d ? send(res, 200, { ok: true, task: pubDev(d) }) : send(res, 404, { error: 'tugas pengembangan tidak ketemu' })
+  }
+  const am = route.match(/^\/dev\/tasks\/([A-Za-z0-9_-]+)\/approve$/)
+  if ((route === '/dev/tasks' || am) && req.method === 'POST') {
+    if (rateLimited(ip, 'task', 10)) return send(res, 429, { error: 'rate limit tugas (10/menit)' })
+    let body = ''
+    req.on('data', (d) => { body += d; if (body.length > 16384) req.destroy() })
+    req.on('end', () => {
+      let o; try { o = JSON.parse(body) } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      if (am) {
+        // Gerbang owner: hanya dari siap_rilis, hanya dua keputusan.
+        syncDev()
+        const d = devTasks.find((x) => x.id === am[1])
+        if (!d) return send(res, 404, { error: 'tugas pengembangan tidak ketemu' })
+        if (!['approve', 'reject'].includes(o.decision)) return send(res, 400, { error: 'decision harus approve|reject' })
+        if (d.status !== 'siap_rilis') return send(res, 409, { error: 'belum siap rilis (status sekarang: ' + d.status + '), persetujuan hanya dari siap_rilis' })
+        if (d.approval?.state === 'disetujui' && d.phase === 'rilis') return send(res, 409, { error: 'sudah disetujui owner dan draft rilis sudah disiapkan; publikasi/install tetap manual oleh owner' })
+        const note = String(o.note || '').trim().slice(0, 500) || null
+        if (o.decision === 'reject') {
+          d.approval = { state: 'ditolak', note, ts: Date.now() }; d.updatedAt = Date.now(); saveDev()
+          return send(res, 200, { ok: true, task: pubDev(d) })
+        }
+        if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, persetujuan belum dicatat — coba lagi saat tim online' })
+        d.approval = { state: 'disetujui', note, ts: Date.now() }
+        d.phase = 'rilis'; d.verdict = null; d.error = null
+        const t = createTask('Muse',
+          '[OWNER APPROVE RILIS DRAFT KRUM id=' + d.id + ' jenis=' + d.kind + '] Owner Wildan menyetujui di panel ' +
+          'Update Tim: siapkan branch/PR + release DRAFT + APK lokal buat "' + d.title + '" (detail: ' +
+          (d.detail || '-') + (note ? '; catatan owner: ' + note : '') + '). Verifikasi build/CI hijau, laporkan ' +
+          'versi + commit + link draft + bukti. DILARANG publish rilis publik/tag/merge ke main/install final — ' +
+          'itu tetap keputusan owner berikutnya lewat updater in-app.',
+          'dev-release', null, null, { devTaskId: d.id })
+        d.taskId = t.id; d.verifyTaskId = null; d.status = 'kerja'; d.updatedAt = Date.now(); saveDev()
+        return send(res, 202, { ok: true, task: pubDev(d) })
+      }
+      const kind = DEV_KINDS.includes(o.kind) ? o.kind : null
+      const title = String(o.title || '').trim().slice(0, 160)
+      const detail = String(o.detail || '').trim().slice(0, 2000)
+      if (!kind || !title) return send(res, 400, { error: 'kind (fitur|fix|update) + title wajib' })
+      const d = {
+        id: 'dev' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
+        kind, title, detail, status: 'antre', phase: 'kerja',
+        taskId: null, verifyTaskId: null, result: null, error: null, verdict: null,
+        approval: { state: 'menunggu', note: null, ts: null },
+        createdAt: Date.now(), updatedAt: Date.now(),
+      }
+      devTasks.push(d); saveDev()
+      // Pipa hidup = langsung kerja; pipa mati = tetap antre jujur,
+      // syncDev mengirimnya begitu pipa balik (tidak pura-pura jalan).
+      if (pipeAlive()) dispatchDev(d)
+      send(res, 202, { ok: true, task: pubDev(d) })
     })
     return
   }
