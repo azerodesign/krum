@@ -14,9 +14,11 @@ import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /**
- * Notifikasi kerja tim (v1.8.2): foreground service (tipe dataSync)
- * yang polling status tugas gateway (GET /sessions) tiap 15 detik
- * selama app sudah pairing, supaya owner tahu dari notifikasi Android
+ * Notifikasi kerja tim (v1.8.2, polling adaptif v1.8.3): foreground
+ * service (tipe dataSync) yang polling status tugas gateway
+ * (GET /sessions) tiap 8 detik saat ada sesi running/queued dan
+ * 20 detik saat standby (error gateway: coba lagi 30 detik) selama
+ * app sudah pairing, supaya owner tahu dari notifikasi Android
  * siapa (Muse ketua / jcode / opencode) lagi kerja + tahapnya, tanpa
  * harus membuka app.
  *
@@ -75,22 +77,22 @@ class TeamWatchService : Service() {
 
     private fun pollLoop() {
         while (running) {
-            val ok = try {
+            val delayMs = try {
                 pollOnce()
             } catch (_: Exception) {
-                false
+                POLL_ERROR_MS
             }
             if (!running) break
             try {
-                Thread.sleep(if (ok) POLL_MS else POLL_ERROR_MS)
+                Thread.sleep(delayMs)
             } catch (_: InterruptedException) {
                 break
             }
         }
     }
 
-    /** true = poll berhasil (atau service memang harus berhenti). */
-    private fun pollOnce(): Boolean {
+    /** Jeda sebelum poll berikutnya (adaptif, lihat POLL_*_MS). */
+    private fun pollOnce(): Long {
         val prefs = getSharedPreferences("krum", Context.MODE_PRIVATE)
         val token = TokenStore.read(this, "gateway")
         val addr = prefs.getString("gateway_addr", "") ?: ""
@@ -99,19 +101,20 @@ class TeamWatchService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             running = false
-            return true
+            return POLL_STANDBY_MS // tidak dipakai: loop berhenti
         }
         val sessions = try {
             KrumGatewayClient(addr, token).sessions()
         } catch (_: Exception) {
             notifyOngoing("Tidak bisa hubungi gateway — dicoba lagi otomatis.", standby = true)
-            return false
+            return POLL_ERROR_MS
         }
-        handleSessions(sessions)
-        return true
+        val working = handleSessions(sessions)
+        return if (working) POLL_ACTIVE_MS else POLL_STANDBY_MS
     }
 
-    private fun handleSessions(sessions: List<GwSession>) {
+    /** true kalau ada sesi running/queued (poll berikutnya lebih rapat). */
+    private fun handleSessions(sessions: List<GwSession>): Boolean {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val seeded = prefs.getBoolean(KEY_SEEDED, false)
         val lastPollTs = prefs.getLong(KEY_LAST_POLL, 0L)
@@ -166,6 +169,7 @@ class TeamWatchService : Service() {
             .putString(KEY_STATUSES, next.toString())
             .putStringSet(KEY_NOTIFIED, keepNotified)
             .apply()
+        return working.isNotEmpty()
     }
 
     private fun laneLabel(lane: String, mode: String): String = when {
@@ -230,7 +234,10 @@ class TeamWatchService : Service() {
         private const val CHANNEL_WORK = "krum_team_work"
         private const val CHANNEL_DONE = "krum_team_done"
         private const val NOTIF_ONGOING = 2001
-        private const val POLL_MS = 15_000L
+        // v1.8.3 polling adaptif: rapat saat ada yang kerja (notifikasi
+        // selesai lebih cepat), longgar saat standby (hemat baterai).
+        private const val POLL_ACTIVE_MS = 8_000L
+        private const val POLL_STANDBY_MS = 20_000L
         private const val POLL_ERROR_MS = 30_000L
         private const val PREFS = "krum_team_watch"
         private const val KEY_SEEDED = "seeded"
