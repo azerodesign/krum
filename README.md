@@ -13,6 +13,23 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+> **Status v1.8.6: dirilis** (tag v1.8.6, versionCode 15, atas
+> perintah owner) — panel checkpoint riwayat buka-tutup default
+> ringkas (aksi Lanjutkan/Ulangi/Batalkan tetap selalu tampil);
+> antrean dikelompokkan per lane dengan Stop per lane yang hanya
+> menghentikan lane itu (Tim/Muse satu lane Muse); ack lokal
+> instan juga saat perintah antre (bubble tampil sekarang, task
+> yang sama lanjut saat dispatch, chip ANTRE LOKAL/MENGIRIM/
+> TERKIRIM) + rekonsiliasi dedupe langkah/task saat ack & steps
+> gateway balik. Identitas orange/obsidian + attachment foto
+> tidak berubah. Gateway v1.8.6 (dedupe `clientMsgId` + detail
+> antrean per lane di `/status` + posisi antre per tugas +
+> tolak usulan versi sama yang masih pending/kerja/audit)
+> sudah di-deploy ke VPS bot atas approve owner, health OK;
+> app tetap jalan lawan gateway lama (field baru kosong =
+> jujur, dedupe lokal tetap berlaku). Dirilis di GitHub Releases
+> (tag v1.8.6) atas perintah owner; belum dites di HP fisik.
+
 > **Status v1.8.5: Checkpoint & pemulihan otomatis sesi agent** —
 > usulan tim (spec jcode) yang diapprove owner ("approve gas"),
 > melengkapi checkpoint v1.8.4: tiap fase tugas jadi checkpoint
@@ -121,7 +138,7 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ## Download
 
-APK v1.8.5 (checkpoint & pemulihan sesi: kartu progres + error terakhir, Lanjutkan dari checkpoint/Ulangi/Batalkan): **[krum-v1.8.5.apk](https://github.com/azerodesign/krum/releases/download/v1.8.5/krum-v1.8.5.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
+APK v1.8.6 (checkpoint collapse, antrean + Stop per lane, ack lokal instan): **[krum-v1.8.6.apk](https://github.com/azerodesign/krum/releases/download/v1.8.6/krum-v1.8.6.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
