@@ -106,7 +106,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.8.2'
+const VERSION = '1.8.3'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -372,7 +372,20 @@ function syncTeam() {
 }
 save(); saveTeam()
 
-const readJsonl = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
+// Cache baca jsonl per mtime+size (v1.8.3): poll hasil tiap 600ms
+// tanpa parse ulang file utuh kalau belum berubah.
+const jsonlCache = new Map()
+const readJsonl = (f) => {
+  try {
+    const st = fs.statSync(f)
+    const hit = jsonlCache.get(f)
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.rows
+    const rows = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean)
+      .map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
+    jsonlCache.set(f, { mtimeMs: st.mtimeMs, size: st.size, rows })
+    return rows
+  } catch { return [] }
+}
 // Append di bawah lock file yang sama dengan bot (file-lock.js bot),
 // fallback append biasa kalau modulnya tidak ketemu.
 let withLock = null
@@ -498,7 +511,7 @@ function runClaude(task) {
     isOwner: true, internal: true, krum: true,
   }
   appendJsonl(F.queue, item)
-  step(task, 'Muse', 'Perintah masuk antrean Muse (ketua tim), nunggu watcher…')
+  step(task, 'Muse', 'Perintah masuk antrean Muse (ketua tim, prioritas owner Krum), nunggu watcher…')
   const seenProg = new Set()
   const waitMs = (task.mode === 'dev' || task.mode === 'dev-release') ? 45 * 60_000 : TIMEOUT_MS.Muse
   const deadline = Date.now() + waitMs
@@ -518,7 +531,7 @@ function runClaude(task) {
       task.error = 'Muse tidak menjawab dalam ' + Math.round(waitMs / 60000) + ' menit (watcher sibuk/mati?)'
       step(task, 'Muse', task.error); save()
     }
-  }, 2000)
+  }, 600)
 }
 
 function runAgent(task) {
@@ -553,9 +566,23 @@ function runAgent(task) {
       task.error = `${task.lane} tidak menjawab dalam 5 menit`
       step(task, task.lane, task.error); save()
     }
-  }, 1500)
+  }, 600)
 }
 
+function fastGreeting(prompt) {
+  const t = String(prompt || '').toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim()
+  const alive = pipeAlive()
+  const tail = alive
+    ? ' Tim siap — lempar aja perintahnya, langsung dikerjakan (balasan cepat gateway, bukan Muse).'
+    : ' Tapi pipa ke VM lagi putus, tim belum bisa dihubungi — coba lagi sebentar (balasan cepat gateway, bukan Muse).'
+  if (/^(hi|hai|halo+|hello+|hey+|woy|wey|pagi|siang|sore|malam|selamat pagi|selamat siang|selamat sore|selamat malam)$/.test(t))
+    return 'Halo Wildan!' + tail
+  if (/^(p|ping|tes|test|testing|cek|online|hidup|aktif)$/.test(t))
+    return (alive ? 'Hidup, gateway + pipa VM nyambung.' : 'Gateway hidup.') + tail
+  if (/^(makasih|terima kasih|thanks|thank you|thx|mantap|keren)$/.test(t))
+    return 'Sama-sama!' + tail
+  return null
+}
 function createTask(lane, prompt, mode, model, models, meta, attachment) {
   const id = 'krum' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex')
   const task = {
@@ -583,6 +610,16 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
         'jawaban dibaca app Krum, tidak dikirim ke WA.]\n\n'
       : '[Perintah owner dari app Krum:]\n\n') + imageNote + prompt
   tasks.push(task); save()
+  // Fast-path sapaan (v1.8.3): sapaan/ping/terima-kasih persis dijawab
+  // instan gateway tanpa antre watcher — jujur berlabel balasan cepat
+  // gateway, bukan Muse. Perintah beneran tetap antre prioritas owner.
+  const fast = (!attachment && lane === 'Muse' && !meta?.parentTaskId &&
+    !meta?.handoffId && !meta?.devTaskId) ? fastGreeting(prompt) : null
+  if (fast) {
+    task.status = 'done'; task.result = fast
+    step(task, 'Krum', fast); save()
+    return task
+  }
   try { lane === 'Muse' ? runClaude(task) : runAgent(task) }
   catch (e) { task.status = 'failed'; task.error = String(e.message || e); save() }
   return task
@@ -669,6 +706,7 @@ saveProposals()
 // (tasks.json) + tugas verifikasi Muse; tidak ada status karangan.
 const DEV_KINDS = ['fitur', 'fix', 'update']
 const DEV_CHANGELOG = [
+  { version: '1.8.3', notes: 'Kecepatan: polling app adaptif (1 dtk di awal tugas), notifikasi 8/20 dtk, gateway fast-path sapaan instan + poll hasil 600ms cache mtime, panel Update Tim aktif di gateway live.' },
   { version: '1.8.2', notes: 'Panel Update Tim gabung Usulan Update tim: minta tim mengembangkan Krum (fitur/fix/update), status antre/kerja/verifikasi/siap rilis, approve/reject owner, riwayat versi + status build terakhir. Notifikasi kerja tim + polling tahan putus.' },
   { version: '1.8.1', notes: 'Fix crash v1.8.0: resource coroutines/kotlin_builtins + meta-data startup di build manual, photo picker di root.' },
   { version: '1.8.0', notes: 'Usulan Update tim approve/reject di app + attachment foto di basis orange/obsidian; panel Update Tim: versi + cek update, riwayat versi, status build terakhir, minta tim mengembangkan Krum (fitur/fix/update) sebagai tugas terstruktur, status antre/kerja/verifikasi/siap rilis/gagal, persetujuan owner sebelum rilis draft. Tool Moli di gateway buat tim.' },
@@ -824,7 +862,7 @@ const server = http.createServer((req, res) => {
   const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || '?'
   const url = new URL(req.url, 'http://x')
   const route = url.pathname.replace(/^\/krum(?=\/|$)/, '') || '/'
-  if (rateLimited(ip, 'all', 120)) return send(res, 429, { error: 'rate limit' })
+  if (rateLimited(ip, 'all', 360)) return send(res, 429, { error: 'rate limit' })
   if (route === '/health' && req.method === 'GET') {
     return send(res, 200, { ok: true, service: 'krum-gateway', version: VERSION, pipeAlive: pipeAlive() })
   }
