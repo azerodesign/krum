@@ -13,6 +13,14 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+> **Status v1.8.3: dirilis** — polling adaptif
+> biar respons kerasa lebih cepat: pantau tugas gateway di dalam app
+> 1 detik untuk 10 putaran pertama, lalu 2 detik, dan 3 detik setelah
+> tugas jalan >2 menit (total pantau tetap ~16 menit; retry error
+> jaringan tetap 6 detik). Notifikasi kerja tim polling 8 detik saat
+> ada sesi running/queued, 20 detik saat standby. Dirilis di GitHub Releases (tag v1.8.3) atas persetujuan owner;
+> belum dites di HP fisik.
+>
 > **Status v1.8.2: notifikasi kerja tim + polling tahan putus** —
 > foreground service polling status tugas gateway tiap 15 detik
 > (setelah pairing): notifikasi ongoing menunjukkan siapa yang lagi
@@ -99,8 +107,10 @@ Dua mode perintah:
 
 ## Fitur
 
-- **Notifikasi kerja tim (v1.8.2)** — setelah pairing, foreground
-  service memantau `GET /sessions` gateway tiap 15 detik: notifikasi
+- **Notifikasi kerja tim (v1.8.2, polling adaptif draft v1.8.3)** —
+  setelah pairing, foreground service memantau `GET /sessions`
+  gateway tiap 8 detik saat ada yang kerja / 20 detik saat standby
+  (v1.8.2: tetap 15 detik): notifikasi
   ongoing (prioritas rendah) berisi anggota yang lagi kerja + tahap
   terakhirnya (standby kalau tidak ada), notifikasi selesai/gagal
   sekali per tugas (termasuk yang selesai saat service sempat mati;
