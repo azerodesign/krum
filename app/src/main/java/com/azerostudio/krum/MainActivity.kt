@@ -119,7 +119,18 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Krum v1.8.6 DRAFT (owner approve di app, belum rilis publik):
+ * Krum v1.8.7 — avatar blob per agent (owner komplain belum jadi
+ * update): tiap agent blob lembut glowing beda bentuk+warna+ekspresi,
+ * mata putih simpel (AgentBlob.kt) — Muse kubah ember-orange knob
+ * ketua mata tenang, jcode lebar-ceper kuning emas jambul runcing
+ * wink+grin, opencode kotak-membulat sage-green mata pipih fokus,
+ * Kumi bulat rose-pink kuping nub mata bahagia, Tim trio blob.
+ * Terpasang di daftar tim, header chat + pill mode, bubble agent,
+ * indikator kerja (blob bernapas saat lane kerja), status lane
+ * Rencana & antrean, daftar sesi + thread tim, model picker,
+ * pairing. Fungsionalitas v1.8.6 utuh, signing stabil tidak berubah.
+ *
+ * Krum v1.8.6 (dirilis atas perintah owner):
  * panel checkpoint riwayat buka-tutup default ringkas (aksi
  * Lanjutkan/Ulangi/Batalkan tetap selalu tampil); antrean
  * dikelompokkan per lane dengan Stop per lane yang hanya
@@ -260,10 +271,12 @@ data class Member(
     val icon: Int,
 )
 
+// Warna member = warna blob avatarnya (v1.8.7), biar teks/chip/status
+// satu bahasa visual sama avatar di semua layar.
 val MEMBERS = listOf(
-    Member("Muse", "Muse", "Ketua tim", "Mecah perintah jadi tugas, bagi ke anggota, verifikasi hasil", EmberLight, R.drawable.ic_crown),
-    Member("jcode", "jcode", "Anggota", "Lane coding cepat via jcode gateway", Accent, R.drawable.ic_bolt),
-    Member("opencode", "opencode", "Anggota", "Lane coding via opencode server", Green, R.drawable.ic_terminal),
+    Member("Muse", "Muse", "Ketua tim", "Mecah perintah jadi tugas, bagi ke anggota, verifikasi hasil", blobColor("Muse"), R.drawable.ic_crown),
+    Member("jcode", "jcode", "Anggota", "Lane coding cepat via jcode gateway", blobColor("jcode"), R.drawable.ic_bolt),
+    Member("opencode", "opencode", "Anggota", "Lane coding via opencode server", blobColor("opencode"), R.drawable.ic_terminal),
 )
 
 data class Step(val who: String, val text: String, val time: String)
@@ -2266,6 +2279,8 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false, openSessionsTab: Bo
                 Text("Satu perintah, tim AI yang kerja.", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.height(12.dp))
                 Chip("v${state.currentVersionName} · Muse ketua · jcode + opencode anggota", EmberLight)
+                Spacer(Modifier.height(16.dp))
+                TeamBlob(76.dp)
             }
         }
         return
@@ -2521,10 +2536,7 @@ fun ModelPickerDialog(state: AppState, lane: String) {
         Surface(color = Surface1, shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Border)) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(40.dp).clip(CircleShape).background(member.color.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(painterResource(member.icon), null, tint = member.color, modifier = Modifier.size(20.dp)) }
+                    AgentBlob(member.id, 46.dp)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Model $lane", color = Fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -2690,11 +2702,7 @@ fun TeamScreen(state: AppState) {
                         )
                     }
                 }
-                Image(
-                    painterResource(R.drawable.kumi_logo), contentDescription = "Kumi, maskot Krum",
-                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)),
-                    contentScale = ContentScale.Crop,
-                )
+                AgentBlob("kumi", 52.dp)
                 }
             }
         }
@@ -2742,13 +2750,7 @@ fun TeamScreen(state: AppState) {
                     },
             ) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
-                            .background(m.color.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(painterResource(m.icon), null, tint = m.color, modifier = Modifier.size(22.dp))
-                    }
+                    AgentBlob(m.id, 54.dp, working = status == "kerja")
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2914,6 +2916,8 @@ fun PlanQueueCard(state: AppState) {
                     ?: listOf(Mode.TEAM, Mode.JCODE, Mode.OPENCODE)[idx]
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    AgentBlob(state.laneName(idx), 26.dp, working = laneActive != null)
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         "Lane ${state.laneName(idx)}" +
                             (when {
@@ -3109,6 +3113,16 @@ fun TaskCard(t: TaskItem) {
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (t.mode == Mode.TEAM.label) TeamBlob(30.dp)
+                else AgentBlob(
+                    when (t.mode) {
+                        Mode.JCODE.label -> "jcode"
+                        Mode.OPENCODE.label -> "opencode"
+                        else -> "Muse"
+                    },
+                    30.dp, working = t.status.startsWith("jalan"),
+                )
+                Spacer(Modifier.width(6.dp))
                 Chip(t.mode, Accent)
                 Spacer(Modifier.width(6.dp))
                 Chip(when { t.status.startsWith("jalan") -> "KERJA"; t.status == "dibatalkan" -> "DIBATALKAN"; t.status.startsWith("gagal") -> "GAGAL"; t.status.contains("demo") -> "DEMO"; else -> "SELESAI" }, when { t.status.startsWith("jalan") -> Amber; t.status.startsWith("gagal") -> Red; t.status == "dibatalkan" -> Muted; else -> Green })
@@ -3261,25 +3275,9 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
         ) {
             Box {
                 if (state.mode == Mode.TEAM) {
-                    Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
-                            .background(Surface1).padding(7.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_krum_logo),
-                            contentDescription = "Monogram Krum",
-                            tint = Color.Unspecified, modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    TeamBlob(50.dp, working = laneRun)
                 } else {
-                    Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
-                            .background(member.color.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(painterResource(member.icon), null, tint = member.color, modifier = Modifier.size(22.dp))
-                    }
+                    AgentBlob(member.id, 50.dp, working = laneRun)
                 }
                 Box(
                     Modifier.size(12.dp).clip(CircleShape)
@@ -3368,10 +3366,8 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        painterResource(if (m == Mode.TEAM) R.drawable.ic_team else mm.icon), null,
-                        tint = if (sel) OnEmber else mm.color, modifier = Modifier.size(14.dp),
-                    )
+                    if (m == Mode.TEAM) TeamBlob(21.dp, working = state.isRunning(m))
+                    else AgentBlob(mm.id, 21.dp, working = state.isRunning(m))
                     Spacer(Modifier.width(4.dp))
                     Text(
                         modeShort(m), color = if (sel) OnEmber else Muted,
@@ -3430,17 +3426,8 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Box(
-                        Modifier.size(96.dp).clip(RoundedCornerShape(28.dp))
-                            .background(Surface1).padding(16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_krum_logo),
-                            contentDescription = "Monogram Krum",
-                            tint = Color.Unspecified, modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    if (state.mode == Mode.TEAM) TeamBlob(104.dp)
+                    else AgentBlob(member.id, 104.dp)
                     Spacer(Modifier.height(14.dp))
                     Text("Chat ${modeShort(state.mode)} masih kosong", color = Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
@@ -3492,12 +3479,7 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                             val active = ordered.lastOrNull { it.status.startsWith("jalan") }
                             val elapsed = if (active != null) ((tick - active.createdAt) / 1000).coerceAtLeast(0) else 0
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                                Box(
-                                    Modifier.size(30.dp).clip(CircleShape).background(member.color.copy(alpha = 0.16f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(painterResource(member.icon), null, tint = member.color, modifier = Modifier.size(16.dp))
-                                }
+                                AgentBlob(member.id, 36.dp, working = true)
                                 Spacer(Modifier.width(8.dp))
                                 Surface(color = Surface2, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Border)) {
                                     Row(
@@ -3825,15 +3807,11 @@ private fun UserBubble(state: AppState, t: TaskItem) {
 @Composable
 private fun AgentBubble(row: ChatRow) {
     val s = row.step ?: return
-    val member = MEMBERS.firstOrNull { it.name == s.who }
-    val color = member?.color ?: Muted
+    val member = MEMBERS.firstOrNull { it.name == s.who || it.id == s.who.lowercase() }
+    val color = member?.color ?: blobColor(s.who)
     Row(Modifier.fillMaxWidth()) {
-        Box(
-            Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(painterResource(member?.icon ?: R.drawable.ic_task), null, tint = color, modifier = Modifier.size(16.dp))
-        }
+        // "Krum" (langkah sistem) tampil sebagai blob Kumi maskot.
+        AgentBlob(member?.id ?: s.who, 36.dp)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.fillMaxWidth(0.88f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3883,7 +3861,7 @@ private fun ActivityChipRow(row: ChatRow, expanded: Boolean, onToggle: () -> Uni
     if (steps.isEmpty()) return
     val running = row.task.status.startsWith("jalan")
     val (headIcon, _) = traceKind(steps.last().text)
-    Column(Modifier.fillMaxWidth().padding(start = 38.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = 44.dp)) {
         Surface(
             color = Surface1, shape = RoundedCornerShape(14.dp),
             border = BorderStroke(1.dp, if (running) EmberLight.copy(alpha = 0.45f) else Border),
@@ -3958,7 +3936,7 @@ private fun ActivityChipRow(row: ChatRow, expanded: Boolean, onToggle: () -> Uni
 private fun TaskFooter(t: TaskItem, copied: Boolean, onCopy: () -> Unit, onRetry: () -> Unit) {
     val failed = t.status.startsWith("gagal")
     Row(
-        Modifier.fillMaxWidth().padding(start = 38.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().padding(start = 44.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -4304,12 +4282,7 @@ fun SessionsScreen(state: AppState) {
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Box(
-                Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(painterResource(member?.icon ?: R.drawable.ic_team), null, tint = color, modifier = Modifier.size(15.dp))
-            }
+            AgentBlob(member?.id ?: msg.lane, 34.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4390,12 +4363,7 @@ fun SessionsScreen(state: AppState) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box {
-                    Box(
-                        Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(color.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(painterResource(member?.icon ?: R.drawable.ic_sessions), null, tint = color, modifier = Modifier.size(23.dp))
-                    }
+                    AgentBlob(member?.id ?: s.lane, 54.dp, working = isWorking)
                     Box(Modifier.align(Alignment.BottomEnd)) {
                         if (isWorking) PulseDot(Amber, 11)
                         else Box(
@@ -4688,8 +4656,7 @@ fun PairingScreen(state: AppState) {
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         ) {
             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.kumi_logo), contentDescription = "Kumi",
-                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+                AgentBlob("kumi", 54.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Kode pairing \u2260 token", color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -4727,7 +4694,9 @@ fun PairingScreen(state: AppState) {
                     for ((i, m) in MEMBERS.withIndex()) {
                         Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor(state.memberStatus[i])))
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
+                            AgentBlob(m.id, 24.dp, working = state.memberStatus[i] == "kerja")
+                            Spacer(Modifier.width(6.dp))
                             Text(m.name, color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(84.dp))
                             Text(state.memberStatus[i].uppercase(), color = statusColor(state.memberStatus[i]), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.width(8.dp))
@@ -4835,7 +4804,7 @@ fun PairingScreen(state: AppState) {
             ) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painterResource(m.icon), null, tint = m.color, modifier = Modifier.size(20.dp))
+                        AgentBlob(m.id, 32.dp)
                         Spacer(Modifier.width(6.dp))
                         Text(m.name, color = Fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(6.dp))

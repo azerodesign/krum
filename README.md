@@ -13,6 +13,21 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+"> **Status v1.8.7: dirilis** (tag v1.8.7, versionCode 16, atas
+> perintah owner — avatar blob per agent yang sempat belum jadi
+> update) — tiap agent punya blob lembut glowing sendiri, beda
+> bentuk+warna+ekspresi, mata putih simpel: **Muse** kubah
+> ember-orange knob ketua mata tenang, **jcode** lebar-ceper kuning
+> emas jambul runcing wink+grin, **opencode** kotak-membulat
+> sage-green mata pipih fokus, **Kumi** bulat rose-pink kuping nub
+> mata bahagia, mode **Tim** trio blob Muse di depan. Terpasang di
+> daftar tim, header chat + pill mode, bubble agent, indikator kerja
+> (blob bernapas halus saat lane-nya kerja, diam saat idle), status
+> lane Rencana & antrean, daftar sesi + thread tim, model picker,
+> dan pairing. Digambar native Compose Canvas (tanpa aset gambar).
+> Fungsionalitas v1.8.6 utuh; signing stabil tidak berubah; belum
+> dites di HP fisik.
+>
 > **Status v1.8.6: dirilis** (tag v1.8.6, versionCode 15, atas
 > perintah owner) — panel checkpoint riwayat buka-tutup default
 > ringkas (aksi Lanjutkan/Ulangi/Batalkan tetap selalu tampil);
@@ -138,7 +153,7 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ## Download
 
-APK v1.8.6 (checkpoint collapse, antrean + Stop per lane, ack lokal instan): **[krum-v1.8.6.apk](https://github.com/azerodesign/krum/releases/download/v1.8.6/krum-v1.8.6.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
+APK v1.8.7 (avatar blob per agent): **[krum-v1.8.7.apk](https://github.com/azerodesign/krum/releases/download/v1.8.7/krum-v1.8.7.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
