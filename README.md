@@ -13,6 +13,19 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+> **Status v1.8.1: fix crash v1.8.0 (app tidak bisa dibuka)** —
+> APK v1.8.0 dibangun manual dan kehilangan resource non-class
+> library (`META-INF/services` coroutines `MainDispatcherFactory`
+> + `kotlin_builtins`) yang biasanya ikutkan Gradle; Compose
+> butuh `Dispatchers.Main` saat startup jadi langsung crash.
+> `build-manual.sh` sekarang mengemas resource itu, menggabungkan
+> meta-data provider `androidx.startup` (ProcessLifecycle +
+> ProfileInstaller yang sebelumnya hilang dari manifest), dan
+> menyalin `appComponentFactory`. Pengguna v1.8.0 yang crash:
+> download APK v1.8.1 lalu install menimpa (tanpa uninstall,
+> data tetap); updater dalam app tidak bisa dipakai dari versi
+> yang crash. Fitur sama dengan v1.8.0 di bawah.
+>
 > **Status v1.8.0: tim bisa update + mengembangkan Krum sendiri,
 > mulus dari dalam app** — kartu **Usulan Update tim** (tab Pairing):
 > tim audit + mengajukan usulan terstruktur (judul/alasan/rencana/
@@ -40,7 +53,7 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ## Download
 
-APK v1.8.0 (Usulan Update tim approve/reject di app + attachment foto di basis orange/obsidian): **[krum-v1.8.0.apk](https://github.com/azerodesign/krum/releases/download/v1.8.0/krum-v1.8.0.apk)** — pengguna v1.5.0+ bisa update dari dalam app
+APK v1.8.1 (fix crash v1.8.0; Usulan Update tim approve/reject di app + attachment foto di basis orange/obsidian): **[krum-v1.8.1.apk](https://github.com/azerodesign/krum/releases/download/v1.8.1/krum-v1.8.1.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa)
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
