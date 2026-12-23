@@ -13,6 +13,21 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+> **Status v1.8.4: dirilis** — sesi + antrean **per lane** terpisah
+> (keluhan owner: chat jcode ikut antre saat Muse kerja): status
+> kerja, antrean lokal, dan sesi percakapan per lane/mode (Tim/Muse
+> = lane Muse; jcode & opencode jalan paralel), tombol **Stop per
+> lane** membatalkan tugas jalan + antrean lane itu saja, tombol
+> **Sesi baru** per lane (sesi lama tetap di tab Sesi), **delegasi
+> wajib ketua Muse** di konteks gateway (pecah + delegasi ke
+> jcode/opencode, Muse koordinasi/verifikasi), dan checkpoint:
+> tugas yang masih jalan lanjut dipantau saat app dibuka lagi +
+> gateway restart tidak membunuh tugas segar. Basisnya termasuk
+> draft kecepatan lokal di atas v1.8.3 (ack instan, cache presence,
+> polling adaptif foreground-only, timeout/retry dipangkas).
+> Dirilis di GitHub Releases (tag v1.8.4, versionCode 13) atas
+> persetujuan owner; belum dites di HP fisik.
+>
 > **Status v1.8.3: dirilis** — polling adaptif
 > biar respons kerasa lebih cepat: pantau tugas gateway di dalam app
 > 1 detik untuk 10 putaran pertama, lalu 2 detik, dan 3 detik setelah
@@ -20,6 +35,20 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 > jaringan tetap 6 detik). Notifikasi kerja tim polling 8 detik saat
 > ada sesi running/queued, 20 detik saat standby. Dirilis di GitHub Releases (tag v1.8.3) atas persetujuan owner;
 > belum dites di HP fisik.
+>
+> **Draft lokal lanjutan (belum dirilis, di atas basis v1.8.3):**
+> ack instan saat kirim prompt (pesan + status mengirim/terkirim
+> tampil optimistis), cache presence/sesi terakhir tampil instan
+> saat app dibuka lalu refresh di belakang, polling presence
+> adaptif foreground-only (5 detik saat tugas aktif, 20 detik idle,
+> berhenti saat background, lanjut+refresh saat foreground) tanpa
+> request tumpang tindih, check gateway paralel + data berat
+> (models/team/thread) maks 1x/menit, timeout/retry dipangkas
+> (connect 6 detik, GET 8 detik, POST kecil 15 detik, retry maks
+> 3x jeda 0,4/1,0 detik; upload foto tetap 60 detik), retry pantau
+> tugas 2/4/6 detik. APK lokal `krum-v1.8.3.apk` (versionCode 12)
+> hasil draft ini BEDA isi dari rilis v1.8.3 — rilis ulang butuh
+> keputusan owner (kemungkinan bump versi), belum dites HP fisik.
 >
 > **Status v1.8.2: notifikasi kerja tim + polling tahan putus** —
 > foreground service polling status tugas gateway tiap 15 detik
@@ -80,7 +109,7 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ## Download
 
-APK v1.8.2 (notifikasi kerja tim: ongoing siapa kerja + tahap, selesai/gagal; kode pairing via `.kodekrum` di bot WA; polling tahan putus jaringan): **[krum-v1.8.2.apk](https://github.com/azerodesign/krum/releases/download/v1.8.2/krum-v1.8.2.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
+APK v1.8.4 (sesi + antrean per lane, Stop per lane, Sesi baru per lane, delegasi wajib ketua): **[krum-v1.8.4.apk](https://github.com/azerodesign/krum/releases/download/v1.8.4/krum-v1.8.4.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 

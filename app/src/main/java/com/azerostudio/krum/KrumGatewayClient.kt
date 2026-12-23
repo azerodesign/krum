@@ -34,6 +34,11 @@ import javax.net.ssl.SSLException
  * - GET  /dev/info, GET/POST /dev/tasks, POST /dev/tasks/{id}/approve
  *   (v1.9.0 Update Tim: owner minta tim mengembangkan Krum sendiri,
  *   status antre/kerja/verifikasi/siap rilis, gerbang approve owner)
+ * - POST /sessions {mode} -> sesi baru per lane (v1.8.4); GET /sessions
+ *   = daftar sesi per lane/mode, GET /session/{id} = tugas-tugasnya
+ * - POST /task {sessionId} -> tugas masuk sesi lane itu; antrean FIFO
+ *   per lane di gateway (lane lain jalan paralel)
+ * - POST /task/{id}/cancel, POST /lane/{lane}/stop -> Stop per lane
  * - POST /pair {code}     -> {token} tukar kode sekali pakai
  * Auth: Authorization: Bearer <token permanen> (didapat otomatis via POST /pair {code} kode 6 angka sekali pakai). Token tidak pernah
  * di-log / masuk pesan error. Semua method blocking (background thread).
@@ -64,12 +69,12 @@ data class GwTask(
     val id: String, val lane: String, val mode: String, val status: String,
     val steps: List<GwStep>, val result: String?, val error: String?,
     val prompt: String = "", val createdAt: Long = 0, val updatedAt: Long = 0,
-    val model: String? = null,
+    val model: String? = null, val sessionId: String = "",
 )
 data class GwSession(
     val id: String, val lane: String, val title: String, val status: String,
     val updatedAt: Long, val preview: String = "", val model: String? = null,
-    val mode: String = "",
+    val mode: String = "", val taskCount: Int = 0, val lastTaskId: String = "",
 )
 /** Lampiran foto siap kirim: base64 tanpa prefix data:. */
 data class GwImage(val mime: String, val base64: String, val bytes: Int)
@@ -107,8 +112,10 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
     }
 
     /**
-     * Auto-retry error DNS/jaringan dengan backoff (0,8 -> 1,6 -> 3,2 dtk,
-     * maks 4 percobaan). GET aman diulang untuk semua error jaringan.
+     * Auto-retry error DNS/jaringan dengan backoff singkat
+     * (0,4 -> 1,0 dtk, maks 3 percobaan; v1.8.3 dipangkas dari
+     * 0,8/1,6/3,2 x4 supaya error tampil cepat, tidak menggantung).
+     * GET aman diulang untuk semua error jaringan.
      * POST hanya diulang kalau request dipastikan BELUM terkirim
      * (DNS gagal / koneksi ditolak) — timeout setelah terkirim tidak
      * diulang supaya tugas tidak dobel di gateway. Error HTTP
@@ -116,15 +123,15 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
      */
     private fun request(method: String, path: String, jsonBody: JSONObject? = null): JSONObject {
         var lastError: GatewayException? = null
-        var delayMs = 800L
-        for (attempt in 1..4) {
+        var delayMs = 400L
+        for (attempt in 1..3) {
             try {
                 return requestOnce(method, path, jsonBody)
             } catch (e: GatewayException) {
                 val retryable = e.cause is UnknownHostException || e.cause is ConnectException ||
                     (method == "GET" && (e.cause is SocketTimeoutException || e.cause is SSLException ||
                         e.cause is java.io.IOException))
-                if (!retryable || attempt == 4) {
+                if (!retryable || attempt == 3) {
                     if (attempt > 1 && retryable) throw GatewayException(
                         (e.message ?: "gagal menghubungi gateway") +
                             " Sudah dicoba $attempt kali otomatis (jeda bertambah) tetap gagal — " +
@@ -134,7 +141,7 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
                 }
                 lastError = e
                 Thread.sleep(delayMs)
-                delayMs *= 2
+                delayMs = 1000L
             }
         }
         throw lastError ?: GatewayException("gagal menghubungi gateway")
@@ -148,9 +155,17 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
         }
         try {
             conn.requestMethod = method
-            conn.connectTimeout = 10_000
-            // Upload foto (body JSON bisa beberapa MB) butuh waktu lebih.
-            conn.readTimeout = if ((jsonBody?.toString()?.length ?: 0) > 100_000) 90_000 else 30_000
+            // v1.8.3 timeout jujur & cepat: gateway semua endpoint
+            // in-memory (POST /task balas 202 langsung), jadi GET
+            // 8 dtk / POST kecil 15 dtk sudah longgar; jaringan mati
+            // ketahuan dalam hitungan detik, bukan 30-120 dtk.
+            // Upload foto (body JSON bisa beberapa MB) tetap 60 dtk.
+            conn.connectTimeout = 6_000
+            conn.readTimeout = when {
+                (jsonBody?.toString()?.length ?: 0) > 100_000 -> 60_000
+                method == "GET" -> 8_000
+                else -> 15_000
+            }
             conn.setRequestProperty("Accept", "application/json")
             if (token.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $token")
             if (jsonBody != null) {
@@ -249,9 +264,10 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
     fun createTask(
         mode: String, prompt: String,
         model: String? = null, models: Map<String, String>? = null,
-        image: GwImage? = null,
+        image: GwImage? = null, sessionId: String? = null,
     ): GwTask {
         val body = JSONObject().put("mode", mode).put("prompt", prompt)
+        if (!sessionId.isNullOrBlank()) body.put("sessionId", sessionId)
         if (image != null) {
             body.put("image", JSONObject().put("mime", image.mime).put("data", image.base64))
         }
@@ -265,6 +281,33 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
     }
 
     fun task(id: String): GwTask = parseTask(request("GET", "/task/$id"))
+
+    /** Sesi baru per lane/mode (v1.8.4); sesi lama tetap di daftar. */
+    fun newSession(mode: String): GwSession {
+        val o = request("POST", "/sessions", JSONObject().put("mode", mode))
+            .optJSONObject("session") ?: throw GatewayException("Gateway tidak mengembalikan sesi baru.")
+        return GwSession(o.optString("id"), o.optString("lane"), o.optString("title", "Sesi baru"),
+            o.optString("status", "new"), o.optLong("updatedAt"), mode = o.optString("mode", mode))
+    }
+
+    /** Semua tugas dalam satu sesi (buat membuka sesi jadi chat). */
+    fun sessionTasks(sessionId: String): List<GwTask> {
+        val arr = request("GET", "/session/$sessionId").optJSONArray("tasks") ?: return emptyList()
+        return (0 until arr.length()).map { parseTask(arr.getJSONObject(it)) }
+    }
+
+    /** Stop satu tugas (jalan/antre) di lane-nya. */
+    fun cancelTask(id: String): GwTask {
+        val o = request("POST", "/task/$id/cancel", JSONObject()).optJSONObject("task")
+            ?: throw GatewayException("Gateway tidak mengembalikan tugas yang dibatalkan.")
+        return parseTask(o)
+    }
+
+    /** Stop per lane: batalkan tugas jalan + antrean lane itu saja. */
+    fun stopLane(lane: String): Int {
+        val arr = request("POST", "/lane/$lane/stop", JSONObject()).optJSONArray("cancelled")
+        return arr?.length() ?: 0
+    }
 
     /** Memori tim bersama + presence + handoff dari gateway (v1.6.0). */
     fun team(): GwTeam {
@@ -389,7 +432,9 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
                 o.optString("status"), o.optLong("updatedAt"),
                 preview = o.optString("preview"),
                 model = o.optString("model").takeIf { it.isNotBlank() && it != "null" },
-                mode = o.optString("mode")))
+                mode = o.optString("mode"),
+                taskCount = o.optInt("taskCount", 0),
+                lastTaskId = o.optString("lastTaskId").takeIf { it != "null" } ?: ""))
         }
         return out
     }
@@ -460,6 +505,7 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
             prompt = o.optString("prompt"),
             createdAt = o.optLong("createdAt"), updatedAt = o.optLong("updatedAt"),
             model = o.optString("model").takeIf { it.isNotBlank() && it != "null" },
+            sessionId = o.optString("sessionId").takeIf { it != "null" } ?: "",
         )
     }
 }

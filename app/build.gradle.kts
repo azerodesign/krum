@@ -12,8 +12,8 @@ android {
         applicationId = "com.azerostudio.krum"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.8.3"
+        versionCode = 13
+        versionName = "1.8.4"
     }
 
     signingConfigs {

@@ -47,6 +47,11 @@
 // VPS lain tidak memegang file-nya; ketua bisa delegasikan
 // deskripsi/temuan dari gambar).
 //
+// v1.8.4: sesi + antrean FIFO per lane terpisah, Stop per lane
+// (POST /task/:id/cancel, POST /lane/:lane/stop), new session per
+// lane (POST /sessions, GET /session/:id), delegasi WAJIB ketua
+// Muse di konteks tim, checkpoint tugas persisten (tasks.json).
+//
 // Update Tim (v1.8.2): tim bisa mengembangkan Krum sendiri lewat
 // tugas pengembangan terstruktur dari app:
 //   POST /dev/tasks {kind: fitur|fix|update, title, detail}
@@ -85,6 +90,7 @@ const STATE_FILE = process.env.KRUM_STATE || path.join(__dirname, 'tasks.json')
 const TEAM_FILE = process.env.KRUM_TEAM_STATE || path.join(__dirname, 'team.json')
 const PROPOSALS_FILE = process.env.KRUM_PROPOSALS_STATE || path.join(__dirname, 'proposals.json')
 const DEV_FILE = process.env.KRUM_DEV_STATE || path.join(__dirname, 'devtasks.json')
+const SESSIONS_FILE = process.env.KRUM_SESSIONS_STATE || path.join(__dirname, 'sessions.json')
 if (process.argv[2] === 'pair-code') {
   const mins = Math.min(60, Math.max(1, Number(process.argv[3]) || 10))
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0')
@@ -106,7 +112,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.8.3'
+const VERSION = '1.8.4'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -275,16 +281,110 @@ async function runMoli(rawUrl, mode, timeoutMs) {
 
 let tasks = []
 try { tasks = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) } catch {}
-// Tugas yang kepotong restart gateway: tandai jujur, jangan pura-pura jalan.
-for (const t of tasks) if (t.status === 'running' || t.status === 'queued') {
-  t.status = 'failed'; t.error = 'gateway restart saat tugas jalan — kirim ulang'; t.updatedAt = Date.now()
+// Tugas kepotong restart gateway (checkpoint v1.8.4): yang masih
+// segar (<45 menit) dilanjutkan di resumeTasks() bawah — pantau
+// di-arm ulang TANPA kirim ulang ke agent. Yang basi ditandai gagal
+// jujur, jangan pura-pura jalan.
+for (const t of tasks) if ((t.status === 'running' || t.status === 'queued') &&
+    Date.now() - (t.updatedAt || t.createdAt || 0) > 45 * 60_000) {
+  t.status = 'failed'; t.error = 'gateway restart dan tugas sudah basi (>45 menit) — kirim ulang'; t.updatedAt = Date.now()
 }
 function save() {
   tasks = tasks.slice(-100)
   const tmp = STATE_FILE + '.tmp'
-  fs.writeFileSync(tmp, JSON.stringify(tasks), { mode: 0o600 })
+  fs.writeFileSync(tmp, JSON.stringify(tasks.map(({ _timer, ...t }) => t)), { mode: 0o600 })
   fs.renameSync(tmp, STATE_FILE)
   syncTeam()
+}
+
+// --- Sesi per lane + antrean per lane + Stop (v1.8.4) ---
+// Keluhan owner: chat jcode ikut antre saat Muse kerja (saklar global
+// di app) dan tidak ada Stop/new-session per lane. Sekarang gateway
+// yang menegakkan: tiap lane (Muse incl. mode team, jcode, opencode)
+// punya antrean FIFO SENDIRI — tugas lane lain jalan paralel, tugas
+// lane yang sama antre jujur status 'queued'. Sesi = percakapan per
+// lane/mode persisten (sessions.json); sesi lama tetap di GET /sessions.
+// Stop: POST /task/:id/cancel atau POST /lane/:lane/stop membatalkan
+// tugas jalan/antre lane itu, lane langsung bebas buat antrean berikut.
+// Jujur soal batas: item antrean Muse ditandai cancelled di
+// muse-queue.jsonl (hasil watcher ditolak/dibuang); proses agent
+// jcode/opencode di VPS agent tidak punya kanal kill dari gateway,
+// jadi hasil yang tetap selesai di belakang DIABAIKAN, bukan diklaim mati.
+let convSessions = []
+try { const cs = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')); if (Array.isArray(cs)) convSessions = cs } catch {}
+function saveSessions() {
+  convSessions = convSessions.slice(-200)
+  const tmp = SESSIONS_FILE + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(convSessions), { mode: 0o600 })
+  fs.renameSync(tmp, SESSIONS_FILE)
+}
+const newSessionId = () => 'ses' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex')
+function ensureSession(sessionId, lane, mode, title) {
+  let rec = sessionId ? convSessions.find((x) => x.id === sessionId) : null
+  if (!rec) {
+    rec = { id: sessionId || newSessionId(), lane, mode: mode || lane, title: snip(title, 80) || 'Sesi baru', createdAt: Date.now(), updatedAt: Date.now() }
+    convSessions.push(rec)
+  }
+  rec.updatedAt = Date.now()
+  if (title && (!rec.title || rec.title === 'Sesi baru')) rec.title = snip(title, 80)
+  saveSessions()
+  return rec
+}
+// Tugas internal verifikasi boleh menyalip antrean lane-nya (koordinasi
+// ketua; kalau ikut antre di belakang tugas tim yang menunggu hasil
+// delegasi, bisa saling tunggu). Tugas owner/anggota selalu antre FIFO.
+const bypassQueue = (task) => task.mode === 'verify'
+const laneBusy = (lane, exceptId) => tasks.some((t) => t.lane === lane && t.status === 'running' && t.id !== exceptId)
+function dispatchTask(task) {
+  task.status = 'running'; task.updatedAt = Date.now(); save()
+  try { task.lane === 'Muse' ? runClaude(task) : runAgent(task) }
+  catch (e) { finishTask(task, 'failed', null, String(e.message || e)) }
+}
+function pumpLane(lane) {
+  if (laneBusy(lane)) return
+  const next = tasks.find((t) => t.lane === lane && t.status === 'queued')
+  if (next) {
+    step(next, next.lane, 'Giliran lane ' + lane + ' tiba (antrean per lane), mulai kerja…')
+    dispatchTask(next)
+  }
+}
+function finishTask(task, status, result, error) {
+  if (task.status === 'cancelled' || task.status === 'done' || task.status === 'failed') return
+  if (task._timer) { clearInterval(task._timer); task._timer = null }
+  task.status = status
+  if (result != null) task.result = result
+  if (error != null) task.error = error
+  task.updatedAt = Date.now(); save()
+  pumpLane(task.lane)
+}
+function cancelTask(task, by) {
+  if (!task || (task.status !== 'running' && task.status !== 'queued')) return false
+  if (task._timer) { clearInterval(task._timer); task._timer = null }
+  const wasQueued = task.status === 'queued'
+  task.status = 'cancelled'
+  task.error = 'dibatalkan owner (Stop ' + task.lane + ')'
+  task.updatedAt = Date.now()
+  if (task.lane === 'Muse' && !wasQueued) {
+    // Tandai item antrean Muse cancelled supaya hasil watcher
+    // ditolak/dibuang di sisi bot (pola cancelItem muse-queue).
+    try {
+      const rows = readJsonl(F.queue)
+      let changed = false
+      for (const r of rows) if (r.id === task.id && ['pending', 'processing'].includes(r.status)) {
+        r.status = 'cancelled'; r.cancelled_at = Date.now(); delete r.claimed_at; changed = true
+      }
+      if (changed) {
+        const write = () => fs.writeFileSync(F.queue, rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+        if (withLock) withLock(F.queue + '.lock', write); else write()
+      }
+    } catch {}
+  }
+  step(task, 'Krum', wasQueued
+    ? 'Dibatalkan owner dari antrean lane ' + task.lane + ' (belum sempat jalan).'
+    : 'Stop ditekan owner: tugas lane ' + task.lane + ' dibatalkan, lane bebas sekarang. ' +
+      'Kalau agent di belakang tetap menyelesaikan prosesnya, hasilnya diabaikan gateway.')
+  save(); pumpLane(task.lane)
+  return true
 }
 
 // --- Memori tim bersama (v1.6.0): persisten team.json (600), atomik ---
@@ -331,7 +431,7 @@ function noteDecision(text, by, taskId) {
 function syncTeam() {
   let dirty = false
   for (const t of tasks) {
-    if ((t.status === 'done' || t.status === 'failed') && !t.teamRecorded) {
+    if ((t.status === 'done' || t.status === 'failed' || t.status === 'cancelled') && !t.teamRecorded) {
       t.teamRecorded = true; dirty = true
       noteFiles(extractFiles(t.prompt + '\n' + (t.result || '')), t.lane, t.id)
       for (const line of String(t.result || '').split('\n')) {
@@ -346,7 +446,7 @@ function syncTeam() {
   }
   for (const h of team.handoffs) {
     const child = tasks.find((t) => t.id === h.childTaskId)
-    if (child && h.status === 'running' && child.status !== 'running' && child.status !== 'queued') {
+    if (child && h.status === 'running' && child.status !== 'running' && child.status !== 'queued' && child.status !== 'cancelled') {
       h.result = snip(child.result || child.error, 500); h.updatedAt = Date.now(); dirty = true
       if (child.status === 'failed') h.status = 'failed'
       else if (h.verify && !h.verifyTaskId) {
@@ -359,6 +459,9 @@ function syncTeam() {
           'verify', null, null, { handoffId: h.id })
         h.verifyTaskId = vt.id
       } else h.status = 'done'
+    }
+    if (child && h.status === 'running' && child.status === 'cancelled') {
+      h.status = 'cancelled'; h.result = 'dibatalkan owner (Stop)'; h.updatedAt = Date.now(); dirty = true
     }
     if (h.status === 'verifying' && h.verifyTaskId) {
       const vt = tasks.find((t) => t.id === h.verifyTaskId)
@@ -413,7 +516,8 @@ function laneStatus() {
       detail: !alive ? 'pipa VM putus (bridge-ssh mati?)'
         : cur ? 'kerja: ' + snip(cur.prompt, 90) : detail,
       // Presence (v1.6.0): siapa lagi kerja apa, sejak kapan, hasil terakhir.
-      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt } : null,
+      currentTask: cur ? { id: cur.id, prompt: snip(cur.prompt, 160), mode: cur.mode, model: cur.model || null, since: cur.createdAt, sessionId: cur.sessionId || null } : null,
+      queued: tasks.filter((t) => t.lane === lane && t.status === 'queued').length,
       lastResult: last && last !== cur ? { id: last.id, status: last.status, prompt: snip(last.prompt, 100), result: snip(last.result || last.error, 160), ts: last.updatedAt } : null,
     }
   }
@@ -436,6 +540,19 @@ function step(task, who, text) {
 // jcode menjawab "Krum yang mana?" (screenshot owner 2026-12-22).
 // Delegasi ketua ke anggota: queue-tool agent-ask --krum menyuntik
 // teks yang sama di sisi VM. Jaga teks ini sinkron dengan queue-tool.
+// Aturan delegasi WAJIB ketua (v1.8.4, keluhan owner "ketua maruk"):
+// mode team/dev/usulan, Muse tidak boleh mengerjakan semua sendiri.
+const KRUM_DELEGATION_RULE =
+  'ATURAN DELEGASI WAJIB: Muse adalah KETUA, bukan pekerja tunggal. Untuk tugas ' +
+  'non-trivial (implementasi, riset, pengecekan, audit, build) Muse WAJIB memecah ' +
+  'tugas dan mendelegasikan bagian implementasi/pengecekan ke jcode dan/atau opencode ' +
+  "(queue-tool agent-ask <lane> --krum '<subtugas>'), lalu Muse mengoordinasi, " +
+  'memverifikasi hasil anggota, dan menyusun laporan akhir menyebut siapa mengerjakan ' +
+  'apa. Muse hanya boleh mengerjakan sendiri: sapaan/pertanyaan ringan, keputusan/' +
+  'koordinasi, verifikasi, dan bagian yang memang tidak bisa didelegasikan (sebut ' +
+  'alasannya di laporan). Kalau lane anggota gagal/timeout, Muse boleh mengambil alih ' +
+  'dan wajib bilang jujur di laporan. Anggota: subtugas dari ketua wajib dikerjakan ' +
+  'dan dilaporkan hasilnya ke ketua buat diverifikasi.'
 const KRUM_UPDATE_RULE =
   'Update Krum: kamu BOLEH mengusulkan/menyiapkan update (audit, rencana, ' +
   'branch/PR/release DRAFT), tapi DILARANG push rilis publik/tag/merge ke main ' +
@@ -449,13 +566,12 @@ function krumContext(lane, mode, models) {
         (models?.jcode || models?.opencode
           ? '--model <model pilihan owner: jcode=' + (models.jcode || 'default') + ', opencode=' + (models.opencode || 'default') + '> '
           : '') +
-        "'<subtugas>'` bila cocok (flag --krum WAJIB supaya anggota tahu konteks Krum; " +
-        'pakai --model sesuai lane kalau owner memilih, jangan ganti), verifikasi hasil ' +
-        'mereka, lalu satu laporan rapi menyebut siapa mengerjakan apa. Kalau lane ' +
-        'anggota gagal, kerjakan sendiri dan bilang jujur.'
-      : 'Kamu Muse, ketua tim Krum, kali ini owner bicara langsung ke kamu tanpa anggota.')
+        "'<subtugas>'` (flag --krum WAJIB supaya anggota tahu konteks Krum; " +
+        'pakai --model sesuai lane kalau owner memilih, jangan ganti). ' +
+        KRUM_DELEGATION_RULE + ' Verifikasi hasil mereka, lalu satu laporan rapi.'
+      : 'Kamu Muse, ketua tim Krum, kali ini owner bicara langsung ke kamu. Tugas ringan jawab langsung; tugas besar/non-trivial tetap pecah + delegasikan ke jcode/opencode lalu verifikasi. ' + KRUM_DELEGATION_RULE)
     : `Kamu ${lane}, ANGGOTA tim Krum (lane implementasi). Ketua tim adalah Muse; ` +
-      'owner bisa juga memerintahmu langsung dari app seperti sekarang.'
+      'owner bisa juga memerintahmu langsung dari app seperti sekarang. ' + KRUM_DELEGATION_RULE
   return '[KONTEKS KRUM — baca dulu, ini identitasmu di tugas ini]\n' +
     'Krum = app Android owner Wildan buat mengendalikan tim coding agent dari HP. ' +
     'Perintah ini dari Wildan lewat app Krum (BUKAN WhatsApp); jawabanmu tampil di app. ' +
@@ -504,46 +620,51 @@ function sharedMemoryText(budget) {
   return budget > 120 ? text : ''
 }
 
-function runClaude(task) {
+function runClaude(task, alreadyQueued) {
   const item = {
     id: task.id, sessionId: 'krum', chatId: 'krum', sender: 'krum-owner',
     text: task.wrappedPrompt, ts: Date.now(), status: 'pending',
     isOwner: true, internal: true, krum: true,
   }
-  appendJsonl(F.queue, item)
-  step(task, 'Muse', 'Perintah masuk antrean Muse (ketua tim, prioritas owner Krum), nunggu watcher…')
+  if (!alreadyQueued) {
+    appendJsonl(F.queue, item)
+    step(task, 'Muse', 'Perintah masuk antrean Muse (ketua tim, prioritas owner Krum), nunggu watcher…')
+  }
   const seenProg = new Set()
   const waitMs = (task.mode === 'dev' || task.mode === 'dev-release') ? 45 * 60_000 : TIMEOUT_MS.Muse
   const deadline = Date.now() + waitMs
   const timer = setInterval(() => {
+    if (task.status === 'cancelled') { clearInterval(timer); return }
     for (const r of readJsonl(F.outbox)) {
       if (r.id === task.id && (r.answer || r.text)) {
         clearInterval(timer)
-        task.status = 'done'; task.result = String(r.answer || r.text).slice(0, 20000)
-        step(task, 'Muse', task.result); save(); return
+        const result = String(r.answer || r.text).slice(0, 20000)
+        step(task, 'Muse', result); finishTask(task, 'done', result, null); return
       }
       if (String(r.id).startsWith(task.id + '-prog') && !seenProg.has(r.id) && (r.answer || r.text)) {
         seenProg.add(r.id); step(task, 'Muse', String(r.answer || r.text))
       }
     }
     if (Date.now() > deadline) {
-      clearInterval(timer); task.status = 'failed'
-      task.error = 'Muse tidak menjawab dalam ' + Math.round(waitMs / 60000) + ' menit (watcher sibuk/mati?)'
-      step(task, 'Muse', task.error); save()
+      clearInterval(timer)
+      const err = 'Muse tidak menjawab dalam ' + Math.round(waitMs / 60000) + ' menit (watcher sibuk/mati?)'
+      step(task, 'Muse', err); finishTask(task, 'failed', null, err)
     }
   }, 600)
+  task._timer = timer
 }
 
-function runAgent(task) {
+function runAgent(task, alreadyQueued) {
   const reqId = task.id
-  appendJsonl(F.agentReq, {
+  if (!alreadyQueued) appendJsonl(F.agentReq, {
     id: reqId, ts: Date.now(),
     payload: { lane: task.lane, task: task.wrappedPrompt, purpose: 'command', krum: true, timeoutSec: 240, ...(task.model ? { model: task.model } : {}) },
   })
-  step(task, task.lane, `Perintah diteruskan ke ${task.lane} di VPS agent${task.model ? ' (model ' + task.model + ')' : ' (model default server)'}…`)
+  if (!alreadyQueued) step(task, task.lane, `Perintah diteruskan ke ${task.lane} di VPS agent${task.model ? ' (model ' + task.model + ')' : ' (model default server)'}…`)
   let lastPreview = ''
   const deadline = Date.now() + TIMEOUT_MS[task.lane]
   const timer = setInterval(() => {
+    if (task.status === 'cancelled') { clearInterval(timer); return }
     const prog = readJsonl(F.agentProg).filter((r) => r.id === reqId).pop()
     if (prog?.preview && prog.preview !== lastPreview) {
       lastPreview = prog.preview
@@ -553,20 +674,23 @@ function runAgent(task) {
     if (hit) {
       clearInterval(timer)
       if (hit.ok) {
-        task.status = 'done'; task.result = String(hit.result?.text || '').slice(0, 20000)
-        step(task, task.lane, task.result || '(selesai tanpa teks)')
+        const result = String(hit.result?.text || '').slice(0, 20000)
+        step(task, task.lane, result || '(selesai tanpa teks)')
+        finishTask(task, 'done', result, null)
       } else {
-        task.status = 'failed'; task.error = String(hit.error || 'agent gagal').slice(0, 500)
-        step(task, task.lane, 'Gagal: ' + task.error)
+        const err = String(hit.error || 'agent gagal').slice(0, 500)
+        step(task, task.lane, 'Gagal: ' + err)
+        finishTask(task, 'failed', null, err)
       }
-      save(); return
+      return
     }
     if (Date.now() > deadline) {
-      clearInterval(timer); task.status = 'failed'
-      task.error = `${task.lane} tidak menjawab dalam 5 menit`
-      step(task, task.lane, task.error); save()
+      clearInterval(timer)
+      const err = `${task.lane} tidak menjawab dalam 5 menit`
+      step(task, task.lane, err); finishTask(task, 'failed', null, err)
     }
   }, 600)
+  task._timer = timer
 }
 
 function fastGreeting(prompt) {
@@ -585,8 +709,14 @@ function fastGreeting(prompt) {
 }
 function createTask(lane, prompt, mode, model, models, meta, attachment) {
   const id = 'krum' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex')
+  // Sesi per lane (v1.8.4): tugas owner membawa sessionId percakapan
+  // lane/mode-nya; tanpa sessionId = sesi baru. Tugas internal
+  // (handoff/verify) mewarisi sesi induk bila ada.
+  const parent = meta?.parentTaskId ? tasks.find((t) => t.id === meta.parentTaskId) : null
+  const conv = ensureSession(meta?.sessionId || parent?.sessionId || null, lane, mode, prompt)
   const task = {
-    id, lane, mode, prompt, model: model || null, models: models || null, status: 'running',
+    id, lane, mode, prompt, model: model || null, models: models || null, status: 'queued',
+    sessionId: conv.id,
     parentTaskId: meta?.parentTaskId || null, handoffId: meta?.handoffId || null,
     from: meta?.from || null, devTaskId: meta?.devTaskId || null,
     // Meta lampiran buat app (tanpa path server); path hanya di
@@ -610,6 +740,9 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
         'jawaban dibaca app Krum, tidak dikirim ke WA.]\n\n'
       : '[Perintah owner dari app Krum:]\n\n') + imageNote + prompt
   tasks.push(task); save()
+  // Checkpoint (usulan tim): progres + error terakhir persisten di
+  // tasks.json per tugas; app yang dibuka lagi lanjut memantau tugas
+  // running/queued per lane dari checkpoint ini, bukan mulai nol.
   // Fast-path sapaan (v1.8.3): sapaan/ping/terima-kasih persis dijawab
   // instan gateway tanpa antre watcher — jujur berlabel balasan cepat
   // gateway, bukan Muse. Perintah beneran tetap antre prioritas owner.
@@ -620,8 +753,14 @@ function createTask(lane, prompt, mode, model, models, meta, attachment) {
     step(task, 'Krum', fast); save()
     return task
   }
-  try { lane === 'Muse' ? runClaude(task) : runAgent(task) }
-  catch (e) { task.status = 'failed'; task.error = String(e.message || e); save() }
+  // Antrean per lane: lane sibuk = antre FIFO di lane itu saja,
+  // lane lain tidak ikut ketahan.
+  if (bypassQueue(task) || !laneBusy(lane, task.id)) dispatchTask(task)
+  else {
+    const pos = tasks.filter((t) => t.lane === lane && t.status === 'queued').length
+    step(task, lane, 'Antre di lane ' + lane + ' (posisi ' + pos + ') — lane lain tetap jalan paralel.')
+    save()
+  }
   return task
 }
 
@@ -672,7 +811,7 @@ function syncProposals() {
           createdAt: Date.now(), updatedAt: Date.now(), decidedAt: null,
         })
         dirty = true
-      } else if (t && t.status === 'failed') {
+      } else if (t && (t.status === 'failed' || t.status === 'cancelled')) {
         pr.status = 'failed'; pr.error = 'Audit usulan gagal: ' + (t.error || 'tugas gagal'); pr.updatedAt = Date.now(); dirty = true
       }
     }
@@ -681,7 +820,7 @@ function syncProposals() {
       if (t && t.status === 'done') {
         pr.status = 'done'; pr.result = String(t.result || '').slice(0, 12000); pr.updatedAt = Date.now(); dirty = true
         noteDecision('Usulan update selesai disiapkan (draft, belum rilis): ' + pr.title, 'Muse', t.id); saveTeam()
-      } else if (t && t.status === 'failed') {
+      } else if (t && (t.status === 'failed' || t.status === 'cancelled')) {
         pr.status = 'failed'; pr.error = t.error || 'pengerjaan gagal'; pr.updatedAt = Date.now(); dirty = true
       }
     }
@@ -706,6 +845,7 @@ saveProposals()
 // (tasks.json) + tugas verifikasi Muse; tidak ada status karangan.
 const DEV_KINDS = ['fitur', 'fix', 'update']
 const DEV_CHANGELOG = [
+  { version: '1.8.4', notes: 'Sesi + antrean per lane terpisah (chat jcode tidak lagi antre ke Muse), tombol Stop per lane, new session per lane (sesi lama tetap di tab Sesi), delegasi wajib ketua Muse, checkpoint tugas persisten lanjut dipantau saat app dibuka lagi.' },
   { version: '1.8.3', notes: 'Kecepatan: polling app adaptif (1 dtk di awal tugas), notifikasi 8/20 dtk, gateway fast-path sapaan instan + poll hasil 600ms cache mtime, panel Update Tim aktif di gateway live.' },
   { version: '1.8.2', notes: 'Panel Update Tim gabung Usulan Update tim: minta tim mengembangkan Krum (fitur/fix/update), status antre/kerja/verifikasi/siap rilis, approve/reject owner, riwayat versi + status build terakhir. Notifikasi kerja tim + polling tahan putus.' },
   { version: '1.8.1', notes: 'Fix crash v1.8.0: resource coroutines/kotlin_builtins + meta-data startup di build manual, photo picker di root.' },
@@ -735,7 +875,7 @@ function devPrompt(d) {
   return '[TUGAS PENGEMBANGAN KRUM id=' + d.id + ' jenis=' + d.kind + ']\n' +
     'Owner Wildan minta tim mengembangkan aplikasi Krum sendiri dari panel Update Tim.\n' +
     'Judul: ' + d.title + '\nDetail: ' + (d.detail || '(tanpa detail tambahan)') + '\n' +
-    'Kamu ketua: pecah tugas, delegasikan implementasi ke jcode/opencode bila cocok ' +
+    'Kamu ketua: ' + KRUM_DELEGATION_RULE + ' Pecah tugas, delegasikan implementasi ke jcode/opencode ' +
     '(queue-tool agent-ask --krum), verifikasi hasil mereka, lalu satu laporan rapi: ' +
     'perubahan nyata (file), bukti verifikasi (build/CI/test + versi draft bila ada), ' +
     'risiko/sisa kerja. Gagal = bilang gagal + sebabnya.\n' +
@@ -756,7 +896,7 @@ function syncDev() {
     if (d.status === 'kerja') {
       const t = tasks.find((x) => x.id === d.taskId)
       if (!t) { d.status = 'gagal'; d.error = 'tugas tim di bawahnya tidak ketemu di gateway (state hilang?)'; d.updatedAt = Date.now(); dirty = true }
-      else if (t.status === 'failed') { d.status = 'gagal'; d.error = t.error || 'tugas tim gagal'; d.updatedAt = Date.now(); dirty = true }
+      else if (t.status === 'failed' || t.status === 'cancelled') { d.status = 'gagal'; d.error = t.error || 'tugas tim gagal/dibatalkan'; d.updatedAt = Date.now(); dirty = true }
       else if (t.status === 'done') {
         d.result = String(t.result || '').slice(0, 8000)
         const vt = createTask('Muse',
@@ -826,7 +966,7 @@ const pubTask = (t) => ({
   id: t.id, lane: t.lane, mode: t.mode, prompt: t.prompt, model: t.model || null,
   models: t.models || null, status: t.status,
   steps: t.steps, result: t.result, error: t.error,
-  parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null,
+  parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null, sessionId: t.sessionId || null,
   devTaskId: t.devTaskId || null,
   attachment: t.attachment || null,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
@@ -894,7 +1034,7 @@ const server = http.createServer((req, res) => {
     return send(res, 200, { ok: true, version: VERSION, source: 'kurasi RawRouter gateway (diverifikasi dari opencode models + config jcode di VPS agent 2026-12-22); model custom boleh', lanes: MODELS })
   }
   if (route === '/status' && req.method === 'GET') {
-    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, devTasks: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
+    return send(res, 200, { ok: true, version: VERSION, krumContext: true, sharedMemory: true, handoff: true, unifiedThread: true, attachment: true, maxImageBytes: MAX_IMAGE_BYTES, updateProposals: true, devTasks: true, laneQueues: true, laneSessions: true, stopTask: true, delegationRule: true, checkpoint: true, moli: { available: !!moliVersion, version: moliVersion, endpoint: 'POST /moli', modes: MOLI_MODES }, lanes: laneStatus(), ts: Date.now() })
   }
   if (route === '/moli' && req.method === 'GET') {
     return send(res, 200, {
@@ -1060,8 +1200,7 @@ const server = http.createServer((req, res) => {
         const prompt = 'USULAN UPDATE KRUM (audit + usulan, BUKAN rilis): owner minta tim ' +
           'mengusulkan update Krum' + (ver ? ' (versi terpasang owner v' + ver + ')' : '') +
           (focus ? '. Fokus owner: ' + focus : '') + '. Kamu Muse KETUA: audit repo azerodesign/krum ' +
-          '(cek latest/head dulu) + UI/UX/bug/peluang, delegasikan pengecekan ke jcode/opencode ' +
-          'bila cocok (agent-ask --krum), verifikasi temuan mereka. Balas HANYA usulan ' +
+          '(cek latest/head dulu) + UI/UX/bug/peluang. ' + KRUM_DELEGATION_RULE + ' Delegasikan pengecekan ke jcode/opencode (agent-ask --krum), verifikasi temuan mereka. Balas HANYA usulan ' +
           'terstruktur maks 3, tiap usulan format persis:\nJUDUL: <singkat>\nALASAN: <kenapa + bukti>\n' +
           'RENCANA: <langkah + perkiraan versi draft berikutnya>\nRISIKO: <risiko + mitigasi>\n' +
           'Pisahkan antar-usulan dengan baris ---. JANGAN mengubah kode, push, tag, merge, ' +
@@ -1101,8 +1240,7 @@ const server = http.createServer((req, res) => {
       const prompt = 'OWNER APPROVE USULAN UPDATE KRUM di app Krum — kerjakan sekarang.\n' +
         'JUDUL: ' + pr.title + '\nALASAN: ' + (pr.reason || '-') + '\nRENCANA: ' + (pr.plan || '-') +
         '\nRISIKO: ' + (pr.risk || '-') + '\nKamu Muse KETUA: cek latest/head repo azerodesign/krum dulu ' +
-        '(watcher lain bisa bergerak), delegasikan implementasi/pengecekan ke jcode/opencode bila ' +
-        'cocok (agent-ask --krum), verifikasi hasil mereka, jaga identitas orange/obsidian + ' +
+        '(watcher lain bisa bergerak). ' + KRUM_DELEGATION_RULE + ' Delegasikan implementasi/pengecekan ke jcode/opencode (agent-ask --krum), verifikasi hasil mereka, jaga identitas orange/obsidian + ' +
         'attachment foto tetap jalan + signing stabil jangan diganti. Siapkan hasil sebagai ' +
         'branch/PR dan/atau release DRAFT dengan CI hijau.\n' +
         'GUARDRAIL KERAS: DILARANG rilis publik, tag publik, atau merge ke main otomatis. ' +
@@ -1122,13 +1260,81 @@ const server = http.createServer((req, res) => {
     return
   }
   if (route === '/sessions' && req.method === 'GET') {
-    return send(res, 200, {
-      sessions: [...tasks].reverse().slice(0, 50).map((t) => ({
-        id: t.id, lane: t.lane, mode: t.mode, title: t.prompt.slice(0, 80),
-        model: t.model || null, status: t.status, updatedAt: t.updatedAt, parentTaskId: t.parentTaskId || null, handoffId: t.handoffId || null, from: t.from || null,
-        preview: String(t.result || t.error || t.steps?.at(-1)?.text || '').replace(/\s+/g, ' ').slice(0, 140),
-      })),
+    // Sesi = percakapan per lane/mode (v1.8.4), bukan per tugas.
+    // Tugas lama tanpa sessionId tampil sebagai sesinya sendiri.
+    const byId = new Map()
+    for (const rec of convSessions) byId.set(rec.id, { rec, list: [] })
+    for (const t of tasks) {
+      const sid = t.sessionId || t.id
+      if (!byId.has(sid)) byId.set(sid, {
+        rec: { id: sid, lane: t.lane, mode: t.mode, title: t.prompt.slice(0, 80), createdAt: t.createdAt, updatedAt: t.updatedAt },
+        list: [],
+      })
+      byId.get(sid).list.push(t)
+    }
+    const sessions = [...byId.values()].map(({ rec, list }) => {
+      const last = list.at(-1)
+      const active = list.find((t) => t.status === 'running') || list.find((t) => t.status === 'queued')
+      return {
+        id: rec.id, lane: rec.lane, mode: rec.mode,
+        title: (list[0]?.prompt || rec.title || 'Sesi baru').slice(0, 80),
+        model: last?.model || null,
+        status: active ? active.status : (last ? last.status : 'new'),
+        taskCount: list.length, lastTaskId: last?.id || null,
+        createdAt: rec.createdAt, updatedAt: last?.updatedAt || rec.updatedAt,
+        preview: last ? String(last.result || last.error || last.steps?.at(-1)?.text || '').replace(/\s+/g, ' ').slice(0, 140)
+          : 'Sesi baru — belum ada pesan',
+      }
+    }).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50)
+    return send(res, 200, { ok: true, version: VERSION, sessions })
+  }
+  if (route === '/sessions' && req.method === 'POST') {
+    // New session per lane: sesi lama tetap tersimpan di daftar.
+    if (rateLimited(ip, 'task', 20)) return send(res, 429, { error: 'rate limit (20/menit)' })
+    let body = ''
+    req.on('data', (d) => { body += d; if (body.length > 4096) req.destroy() })
+    req.on('end', () => {
+      let o = {}; try { o = body ? JSON.parse(body) : {} } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      const mode = ['team', 'Muse', 'jcode', 'opencode'].includes(o.mode) ? o.mode : null
+      if (!mode) return send(res, 400, { error: 'mode (team|Muse|jcode|opencode) wajib' })
+      const lane = mode === 'team' ? 'Muse' : mode
+      const rec = ensureSession(null, lane, mode, null)
+      send(res, 201, { ok: true, session: { id: rec.id, lane: rec.lane, mode: rec.mode, title: rec.title, status: 'new', taskCount: 0, createdAt: rec.createdAt, updatedAt: rec.updatedAt } })
     })
+    return
+  }
+  const sm = route.match(/^\/session\/([A-Za-z0-9_-]+)$/)
+  if (sm && req.method === 'GET') {
+    const rec = convSessions.find((x) => x.id === sm[1])
+    let list = tasks.filter((t) => t.sessionId === sm[1])
+    if (!list.length) list = tasks.filter((t) => t.id === sm[1]) // sesi lama = id tugas
+    if (!rec && !list.length) return send(res, 404, { error: 'sesi tidak ketemu' })
+    return send(res, 200, {
+      ok: true,
+      session: rec ? { id: rec.id, lane: rec.lane, mode: rec.mode, title: rec.title, createdAt: rec.createdAt, updatedAt: rec.updatedAt }
+        : { id: sm[1], lane: list[0].lane, mode: list[0].mode, title: list[0].prompt.slice(0, 80) },
+      tasks: list.map(pubTask),
+    })
+  }
+  const cm = route.match(/^\/task\/([A-Za-z0-9_-]+)\/cancel$/)
+  const lm = route.match(/^\/lane\/(Muse|jcode|opencode)\/stop$/)
+  if ((cm || lm) && req.method === 'POST') {
+    if (rateLimited(ip, 'task', 20)) return send(res, 429, { error: 'rate limit (20/menit)' })
+    req.resume()
+    req.on('end', () => {
+      if (cm) {
+        const t = tasks.find((x) => x.id === cm[1])
+        if (!t) return send(res, 404, { error: 'tugas tidak ketemu' })
+        const did = cancelTask(t, 'owner')
+        return send(res, 200, { ok: true, cancelled: did, task: pubTask(t) })
+      }
+      const lane = lm[1]
+      const targets = tasks.filter((t) => t.lane === lane && (t.status === 'running' || t.status === 'queued'))
+      // Stop per lane: batalkan yang jalan + antreannya di lane itu saja.
+      const cancelled = targets.filter((t) => cancelTask(t, 'owner')).map((t) => t.id)
+      send(res, 200, { ok: true, lane, cancelled, presence: laneStatus() })
+    })
+    return
   }
   const m = route.match(/^\/task\/([A-Za-z0-9_-]+)$/)
   if (m && req.method === 'GET') {
@@ -1179,15 +1385,31 @@ const server = http.createServer((req, res) => {
       }
       if (!pipeAlive()) return send(res, 503, { error: 'pipa ke VM putus, agent tidak bisa dihubungi sekarang' })
       const lane = mode === 'team' ? 'Muse' : mode
+      let sessionId = null
+      if (o.sessionId) {
+        sessionId = String(o.sessionId).slice(0, 64)
+        const rec = convSessions.find((x) => x.id === sessionId)
+        if (rec && (rec.lane !== lane || rec.mode !== mode)) {
+          return send(res, 400, { error: 'sessionId itu sesi lane/mode lain (' + rec.mode + '), sesi per lane tidak bisa dicampur' })
+        }
+      }
       let attachment = null
       if (image) {
         try { attachment = saveImage(image) } catch (e) { return send(res, 500, { error: 'gagal menyimpan foto di gateway: ' + e.message }) }
       }
-      const task = createTask(lane, prompt, mode, model, models, null, attachment)
+      const task = createTask(lane, prompt, mode, model, models, sessionId ? { sessionId } : null, attachment)
       send(res, 202, pubTask(task))
     })
     return
   }
   send(res, 404, { error: 'route tidak ada' })
 })
+// Checkpoint resume: arm ulang pantau tugas running + dispatch
+// antrean per lane sesudah restart gateway (tanpa kirim ulang).
+for (const t of tasks) if (t.status === 'running') {
+  step(t, 'Krum', 'Gateway restart — lanjut mantau tugas ini dari checkpoint (tidak dikirim ulang).')
+  try { t.lane === 'Muse' ? runClaude(t, true) : runAgent(t, true) }
+  catch (e) { finishTask(t, 'failed', null, String(e.message || e)) }
+}
+for (const lane of LANES) pumpLane(lane)
 server.listen(PORT, '127.0.0.1', () => console.log(`krum-gateway 127.0.0.1:${PORT} bot=${BOT_DIR}`))
