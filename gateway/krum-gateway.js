@@ -112,7 +112,7 @@ const F = {
   pool: path.join(BOT_DIR, 'database', 'pool-summary.json'),
 }
 const LANES = ['Muse', 'jcode', 'opencode']
-const VERSION = '1.8.6'
+const VERSION = '1.8.8'
 // Model picker (v1.5.0): daftar kurasi RawRouter, diverifikasi live
 // 2026-12-22 dari `opencode models` di VPS agent (180 model; subset
 // rawrouter di bawah) + config jcode (provider rawrouter, default
@@ -348,12 +348,63 @@ function pumpLane(lane) {
     dispatchTask(next)
   }
 }
+
+// --- Diff terstruktur (v1.8.8): hasil tugas yang mengubah file wajib
+// menyertakan blok ```diff (unified diff asli dari git diff agent).
+// Gateway mem-parse jadi {files:[{path,status,additions,deletions,patch}]}
+// persisten di task.diff; tab Diff app menampilkan + approve/reject.
+// Tanpa blok diff = tidak ada diff (jujur, tidak dikarang dari teks).
+const MAX_DIFF_CHARS = 120000
+function parseDiff(text) {
+  const src = String(text || '')
+  const blocks = []
+  for (const m of src.matchAll(/```diff\n([\s\S]*?)```/g)) blocks.push(m[1])
+  if (!blocks.length && /^diff --git /m.test(src)) blocks.push(src.slice(src.search(/^diff --git /m)))
+  if (!blocks.length) return null
+  const raw = blocks.join('\n').slice(0, MAX_DIFF_CHARS)
+  const files = []
+  let cur = null
+  for (const line of raw.split('\n')) {
+    const g = line.match(/^diff --git a\/(.+?) b\/(.+)$/)
+    const plus = line.match(/^\+\+\+ (?:b\/)?(.+)$/)
+    if (g || (plus && (!cur || cur.patch.includes('\n@@')))) {
+      const path = (g ? g[2] : plus[1]).trim().replace(/^"|"$/g, '')
+      if (path === '/dev/null' || path.includes('..')) { cur = null; continue }
+      cur = { path: path.slice(0, 300), status: 'modified', additions: 0, deletions: 0, patch: '' }
+      files.push(cur)
+    }
+    if (!cur) continue
+    if (line.startsWith('new file')) cur.status = 'added'
+    if (line.startsWith('deleted file')) cur.status = 'deleted'
+    if (line.startsWith('+') && !line.startsWith('+++')) cur.additions++
+    if (line.startsWith('-') && !line.startsWith('---')) cur.deletions++
+    if (cur.patch.length < 30000) cur.patch += line + '\n'
+    if (files.length >= 50) break
+  }
+  const real = files.filter((f) => f.patch.includes('@@') || f.additions || f.deletions)
+  if (!real.length) return null
+  return {
+    files: real,
+    additions: real.reduce((a, f) => a + f.additions, 0),
+    deletions: real.reduce((a, f) => a + f.deletions, 0),
+    decision: null, decidedAt: null, note: null, forwardedTaskId: null,
+    createdAt: Date.now(), truncated: raw.length >= MAX_DIFF_CHARS,
+  }
+}
+function attachDiff(task) {
+  if (task.status === 'done' && task.result && !task.diff) {
+    const d = parseDiff(task.result)
+    if (d) task.diff = d
+  }
+}
+
 function finishTask(task, status, result, error) {
   if (task.status === 'cancelled' || task.status === 'done' || task.status === 'failed') return
   if (task._timer) { clearInterval(task._timer); task._timer = null }
   task.status = status
   if (result != null) task.result = result
   if (error != null) task.error = error
+  attachDiff(task)
   task.updatedAt = Date.now(); save()
   pumpLane(task.lane)
 }
@@ -473,6 +524,7 @@ function syncTeam() {
   }
   if (dirty) saveTeam()
 }
+for (const t of tasks) attachDiff(t)
 save(); saveTeam()
 
 // Cache baca jsonl per mtime+size (v1.8.3): poll hasil tiap 600ms
@@ -626,7 +678,9 @@ function krumContext(lane, mode, models) {
     'fetch/scrape/screenshot URL publik (SSRF guard: private/localhost/metadata ' +
     'ditolak). Muse juga punya moli lokal di VM. Butuh isi/screenshot halaman web, ' +
     'pakai Moli dulu sebelum browser berat; login rapuh/SPA berat bisa gagal, bilang jujur.\n' +
-    KRUM_UPDATE_RULE + '\n[/KONTEKS KRUM]\n\n'
+    KRUM_UPDATE_RULE + '\n' +
+    'Diff: kalau tugasmu mengubah file, laporan akhir WAJIB menyertakan blok ```diff berisi unified diff ASLI (git diff) perubahanmu, supaya owner bisa review + approve/reject di tab Diff app Krum. Tanpa perubahan file, jangan buat diff palsu.\n' +
+    '[/KONTEKS KRUM]\n\n'
 }
 
 // Memori bersama ringkas buat disuntik ke tugas berikutnya di lane
@@ -1051,6 +1105,7 @@ const pubTask = (t) => ({
   clientMsgId: t.clientMsgId || null, queuePosition: queuePositionOf(t),
   checkpoint: checkpointOf(t),
   attachment: t.attachment || null,
+  diff: t.diff ? { files: t.diff.files.length, additions: t.diff.additions, deletions: t.diff.deletions, decision: t.diff.decision } : null,
   createdAt: t.createdAt, updatedAt: t.updatedAt,
 })
 // Satu thread tim (v1.6.0): semua lane + handoff dalam satu utas kronologis.
@@ -1199,6 +1254,48 @@ const server = http.createServer((req, res) => {
       // syncDev mengirimnya begitu pipa balik (tidak pura-pura jalan).
       if (pipeAlive()) dispatchDev(d)
       send(res, 202, { ok: true, task: pubDev(d) })
+    })
+    return
+  }
+
+  if (route === '/diffs' && req.method === 'GET') {
+    const items = tasks.filter((t) => t.diff).slice(-30).reverse().map((t) => ({
+      taskId: t.id, lane: t.lane, mode: t.mode, prompt: snip(t.prompt, 160),
+      status: t.status, createdAt: t.diff.createdAt, updatedAt: t.updatedAt,
+      additions: t.diff.additions, deletions: t.diff.deletions,
+      decision: t.diff.decision, decidedAt: t.diff.decidedAt, note: t.diff.note,
+      forwardedTaskId: t.diff.forwardedTaskId, truncated: !!t.diff.truncated,
+      files: t.diff.files,
+    }))
+    return send(res, 200, { ok: true, version: VERSION, diffs: items })
+  }
+  const dfm = route.match(/^\/diffs\/([A-Za-z0-9_-]+)\/decision$/)
+  if (dfm && req.method === 'POST') {
+    if (rateLimited(ip, 'diff-decision', 20)) return send(res, 429, { error: 'rate limit keputusan diff' })
+    const chunks = []; let n = 0
+    req.on('data', (d) => { n += d.length; if (n > 8192) req.destroy(); else chunks.push(d) })
+    req.on('end', () => {
+      let o; try { o = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { return send(res, 400, { error: 'JSON tidak valid' }) }
+      if (!['approve', 'reject'].includes(o.decision)) return send(res, 400, { error: 'decision harus approve|reject' })
+      const t = tasks.find((x) => x.id === dfm[1])
+      if (!t || !t.diff) return send(res, 404, { error: 'diff tugas tidak ketemu' })
+      if (t.diff.decision) return send(res, 409, { error: 'diff sudah diputuskan: ' + t.diff.decision })
+      t.diff.decision = o.decision; t.diff.decidedAt = Date.now()
+      t.diff.note = snip(o.note, 300) || null
+      noteDecision('Owner ' + o.decision + ' diff tugas: ' + snip(t.prompt, 120), 'owner', t.id)
+      // Keputusan diteruskan NYATA sebagai tugas ke Muse ketua.
+      const fwd = createTask('Muse',
+        'KEPUTUSAN DIFF KRUM: owner Wildan ' + (o.decision === 'approve' ? 'APPROVE' : 'REJECT') +
+        ' diff dari tugas "' + snip(t.prompt, 200) + '" (' + t.diff.files.length + ' file, +' +
+        t.diff.additions + '/-' + t.diff.deletions + ').' +
+        (t.diff.note ? ' Catatan owner: ' + t.diff.note : '') +
+        (o.decision === 'approve'
+          ? ' Perubahan diterima owner; lanjutkan langkah berikutnya yang memang diminta tugas asal (tanpa rilis publik/merge tanpa izin terpisah), laporkan hasilnya.'
+          : ' Perubahan DITOLAK owner; jangan terapkan/pertahankan perubahan itu, revisi sesuai catatan atau laporkan rencana revisinya.'),
+        'team', null, null, { parentTaskId: t.id, from: 'owner' })
+      t.diff.forwardedTaskId = fwd.id
+      save(); saveTeam()
+      send(res, 200, { ok: true, taskId: t.id, decision: t.diff.decision, forwardedTaskId: fwd.id })
     })
     return
   }
