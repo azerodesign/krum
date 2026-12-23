@@ -113,6 +113,13 @@ data class GwDevInfo(
     val version: String, val changelog: List<Pair<String, String>>,
     val lastBuildSummary: String, val rule: String,
 )
+data class GwDiffFile(val path: String, val status: String, val additions: Int, val deletions: Int, val patch: String)
+data class GwDiff(
+    val taskId: String, val lane: String, val prompt: String,
+    val additions: Int, val deletions: Int, val decision: String?,
+    val note: String?, val forwardedTaskId: String?, val files: List<GwDiffFile>,
+    val createdAt: Long = 0,
+)
 data class GwLaneModels(val picker: Boolean, val default: String, val models: List<String>, val note: String = "")
 
 class KrumGatewayClient(rawAddress: String, private val token: String) {
@@ -523,6 +530,33 @@ class KrumGatewayClient(rawAddress: String, private val token: String) {
             approvalNote = ap?.optString("note")?.takeIf { it.isNotBlank() && it != "null" },
             createdAt = o.optLong("createdAt"), updatedAt = o.optLong("updatedAt"),
         )
+    }
+
+    /** Diff terstruktur asli dari gateway (v1.8.8). */
+    fun diffs(): List<GwDiff> {
+        val arr = request("GET", "/diffs").optJSONArray("diffs") ?: return emptyList()
+        val out = mutableListOf<GwDiff>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val files = mutableListOf<GwDiffFile>()
+            val fa = o.optJSONArray("files")
+            if (fa != null) for (j in 0 until fa.length()) {
+                val f = fa.optJSONObject(j) ?: continue
+                files.add(GwDiffFile(f.optString("path"), f.optString("status", "modified"),
+                    f.optInt("additions"), f.optInt("deletions"), f.optString("patch")))
+            }
+            fun str(k: String) = o.optString(k).takeIf { it.isNotBlank() && it != "null" }
+            out.add(GwDiff(o.optString("taskId"), o.optString("lane"), o.optString("prompt"),
+                o.optInt("additions"), o.optInt("deletions"), str("decision"), str("note"),
+                str("forwardedTaskId"), files, o.optLong("createdAt")))
+        }
+        return out
+    }
+
+    /** Approve/reject diff: keputusan tercatat + diteruskan gateway ke Muse ketua. */
+    fun decideDiff(taskId: String, decision: String, note: String = "") {
+        val body = JSONObject().put("decision", decision).put("note", note)
+        request("POST", "/diffs/$taskId/decision", body)
     }
 
     private fun parseTask(o: JSONObject): GwTask {
