@@ -24,6 +24,13 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 > DM, tidak tampil di grup). Polling tugas di dalam app juga tahan
 > putus jaringan sesaat: error jaringan tidak lagi menandai tugas
 > gagal, app menyambung lagi otomatis (tugas tetap jalan di gateway).
+> Sekalian gabung panel **Update Tim** dari jalur dev (kartu Pembaruan,
+> di bawah Usulan Update tim): owner minta tim mengembangkan Krum
+> sendiri (fitur/fix/update terstruktur via gateway `/dev/tasks`),
+> status antre/kerja/verifikasi/siap rilis/gagal, riwayat versi +
+> status build terakhir, approve/reject owner (approve hanya
+> menyiapkan branch/PR + release draft). Gateway kini melayani
+> `/proposals` + `/dev/*` sekaligus.
 >
 > **Status v1.8.1: fix crash v1.8.0 (app tidak bisa dibuka)** —
 > APK v1.8.0 dibangun manual dan kehilangan resource non-class
