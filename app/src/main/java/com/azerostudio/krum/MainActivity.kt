@@ -141,7 +141,9 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Krum v1.8.8 — DRAFT belum rilis (jangan push/rilis tanpa owner):
+ * Krum v1.8.9 — rilis atas perintah owner ("gas update"); slot
+ * v1.8.8 terpakai rilis Diff/Approve asli, tiga upgrade ini naik
+ * sebagai v1.8.9 (versionCode 18):
  * (1) Animasi smooth+interaktif: transisi layar/tab spring+fade,
  * item chat masuk stagger ringan sekali per item, tombol/chip press
  * scale, blob agent tap=squash+label, panel checkpoint/trace
@@ -157,8 +159,8 @@ import java.util.Locale
  * semantiknya ke agent. Foto + mention lane anggota ditolak jujur.
  * (3) Logo upgrade: launcher squircle glossy orange-obsidian,
  * monogram K + knob blob Kumi di ujung arm, monochrome siluet sama.
- * Basis v1.8.7 avatar blob + diff terstruktur gateway v1.8.8 yang
- * sudah ada di folder ini dipertahankan. Signing stabil utuh.
+ * Basis v1.8.8 (avatar blob v1.8.7 + diff terstruktur gateway)
+ * dipertahankan utuh. Signing stabil utuh.
  *
  * Krum v1.8.7 — avatar blob per agent (owner komplain belum jadi
  * update): tiap agent blob lembut glowing beda bentuk+warna+ekspresi,
@@ -394,7 +396,7 @@ val MENTION_TARGETS = listOf(
 )
 
 private val MENTION_REGEX =
-    Regex("@(Muse|jcode|opencode|kumi|tim|semua)\b", RegexOption.IGNORE_CASE)
+    Regex("(?<![A-Za-z0-9_])@(Muse|jcode|opencode|kumi|tim|semua)\b", RegexOption.IGNORE_CASE)
 
 /** Query mention yang lagi diketik di akhir draft ("@jc" -> "jc"), null kalau tidak. */
 fun mentionQueryAtEnd(draft: String): String? =
@@ -1553,7 +1555,7 @@ class AppState(private val context: Context) {
                 return
             }
         }
-        laneNote = ""
+        if (routed == null) laneNote = ""
         if (isRunning(mode)) {
             enqueueCmd(mode, prompt, image)
             draft = ""; pendingImage = null; attachNote = ""
@@ -5363,7 +5365,7 @@ fun PairingScreen(state: AppState) {
                 Text(
                     "Krum v${state.currentVersionName} (code ${state.currentVersionCode}) · com.azerostudio.krum\n" +
                         "Tim: Muse ketua + jcode + opencode anggota, semua lane asli via krum-gateway (HTTPS + token).\n" +
-                        "Yang baru v1.8.8 (draft): animasi smooth+interaktif (transisi spring, item chat stagger, press scale, blob tap=squash+label, panel checkpoint/trace expand animasi, reduce-motion dihormati), mention @ di composer (ketik @ pilih Muse/jcode/opencode/Kumi/tim — tugas diarahkan ke lane-nya, highlight di draft + bubble), logo launcher squircle glossy orange-obsidian monogram K + knob Kumi, diff terstruktur gateway di tab Diff.\n" +
+                        "Yang baru v1.8.9: animasi smooth+interaktif (transisi spring, item chat stagger, press scale, blob tap=squash+label, panel checkpoint/trace expand animasi, reduce-motion dihormati), mention @ di composer (ketik @ pilih Muse/jcode/opencode/Kumi/tim — tugas diarahkan ke lane-nya, highlight di draft + bubble), logo launcher squircle glossy orange-obsidian monogram K + knob Kumi, diff terstruktur gateway di tab Diff.\n" +
                         "Token tersimpan terenkripsi di HP ini (Android Keystore), tidak ditampilkan ulang, dan hanya dikirim sebagai basic-auth ke alamat server yang kamu isi. Transport http polos tidak terenkripsi — pakai Tailscale/tunnel/https.",
                     color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
                 )
