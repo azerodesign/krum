@@ -71,6 +71,28 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -119,6 +141,25 @@ import java.util.Date
 import java.util.Locale
 
 /*
+ * Krum v1.8.8 — DRAFT belum rilis (jangan push/rilis tanpa owner):
+ * (1) Animasi smooth+interaktif: transisi layar/tab spring+fade,
+ * item chat masuk stagger ringan sekali per item, tombol/chip press
+ * scale, blob agent tap=squash+label, panel checkpoint/trace
+ * expand-collapse animasi, chevron berputar. Reduce-motion sistem
+ * dihormati; tidak ada loop baru (napas blob hanya saat lane kerja).
+ * (2) Mention @ di composer: ketik @ -> daftar Muse (ketua), jcode,
+ * opencode, Kumi, tim/semua; pilih = sisip @nama + highlight di
+ * draft + chip mention; bubble terkirim highlight mention. Routing
+ * NYATA lewat jalur mode/lane existing: @jcode/@opencode/@Muse
+ * mengarahkan tugas ke lane itu, @tim/@semua (atau >1 lane) ke Tim
+ * penuh; @kumi penanda visual (maskot, mode aktif tetap). Teks
+ * @nama ikut terkirim apa adanya, konteks gateway menjelaskan
+ * semantiknya ke agent. Foto + mention lane anggota ditolak jujur.
+ * (3) Logo upgrade: launcher squircle glossy orange-obsidian,
+ * monogram K + knob blob Kumi di ujung arm, monochrome siluet sama.
+ * Basis v1.8.7 avatar blob + diff terstruktur gateway v1.8.8 yang
+ * sudah ada di folder ini dipertahankan. Signing stabil utuh.
+ *
  * Krum v1.8.7 — avatar blob per agent (owner komplain belum jadi
  * update): tiap agent blob lembut glowing beda bentuk+warna+ekspresi,
  * mata putih simpel (AgentBlob.kt) — Muse kubah ember-orange knob
@@ -278,6 +319,130 @@ val MEMBERS = listOf(
     Member("jcode", "jcode", "Anggota", "Lane coding cepat via jcode gateway", blobColor("jcode"), R.drawable.ic_bolt),
     Member("opencode", "opencode", "Anggota", "Lane coding via opencode server", blobColor("opencode"), R.drawable.ic_terminal),
 )
+
+// ---------------------------------------------------------------- v1.8.8
+// Motion + mention. Semua animasi di sini dipicu interaksi/status,
+// tidak ada loop tak berujung baru; reduce-motion sistem dihormati.
+
+/**
+ * Press scale halus buat tombol/chip: menyusut sedikit saat ditekan,
+ * balik spring saat lepas. Reduce-motion = tanpa scale.
+ */
+@Composable
+fun Modifier.pressClickable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
+    val reduce = rememberReduceMotion()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reduce) 0.93f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "pressScale",
+    )
+    return this
+        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .clickable(
+            interactionSource = interaction, indication = null,
+            enabled = enabled, onClick = onClick,
+        )
+}
+
+/**
+ * Item chat masuk: fade + naik halus, stagger ringan per posisi.
+ * Hanya sekali per key (caller menandai yang sudah tampil) supaya
+ * scroll balik tidak memutar ulang animasi / bikin panas.
+ */
+@Composable
+fun ChatItemEnter(key: String, index: Int, animate: Boolean, content: @Composable () -> Unit) {
+    val reduce = rememberReduceMotion()
+    val progress = remember(key) { Animatable(if (animate && !reduce) 0f else 1f) }
+    LaunchedEffect(key) {
+        if (animate && !reduce && progress.value < 1f) {
+            delay((index % 6) * 35L)
+            progress.animateTo(
+                1f,
+                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+            )
+        }
+    }
+    Box(
+        Modifier.graphicsLayer {
+            alpha = progress.value
+            translationY = (1f - progress.value) * 16f
+        },
+    ) { content() }
+}
+
+/** Target mention @: handle, peran, mode tujuan (null = visual saja). */
+data class MentionTarget(
+    val handle: String,
+    val label: String,
+    val role: String,
+    val mode: Mode?,
+    val blobId: String,
+)
+
+val MENTION_TARGETS = listOf(
+    MentionTarget("Muse", "Muse", "Ketua tim · lane Muse", Mode.CLAUDE, "Muse"),
+    MentionTarget("jcode", "jcode", "Anggota · lane jcode", Mode.JCODE, "jcode"),
+    MentionTarget("opencode", "opencode", "Anggota · lane opencode", Mode.OPENCODE, "opencode"),
+    MentionTarget("kumi", "Kumi", "Maskot · penanda, mode aktif tetap", null, "kumi"),
+    MentionTarget("tim", "Tim", "Semua lane · Muse koordinasi", Mode.TEAM, "tim"),
+    MentionTarget("semua", "Semua", "Semua lane · Muse koordinasi", Mode.TEAM, "tim"),
+)
+
+private val MENTION_REGEX =
+    Regex("@(Muse|jcode|opencode|kumi|tim|semua)\b", RegexOption.IGNORE_CASE)
+
+/** Query mention yang lagi diketik di akhir draft ("@jc" -> "jc"), null kalau tidak. */
+fun mentionQueryAtEnd(draft: String): String? =
+    Regex("(?:^|\s)@([A-Za-z]*)$").find(draft)?.groupValues?.get(1)
+
+/** Semua target mention valid di teks (unik, urutan kemunculan). */
+fun mentionsIn(text: String): List<MentionTarget> =
+    MENTION_REGEX.findAll(text)
+        .mapNotNull { m -> MENTION_TARGETS.firstOrNull { it.handle == m.groupValues[1].lowercase() } }
+        .distinctBy { it.handle }
+        .toList()
+
+/**
+ * Mode tujuan dari mention: satu lane = lane itu; @tim/@semua atau
+ * lebih dari satu lane berbeda = Tim penuh (ketua koordinasi).
+ * Hanya @kumi / tanpa mention = null (mode aktif tidak berubah).
+ */
+fun mentionRouteMode(text: String): Mode? {
+    val modes = mentionsIn(text).mapNotNull { it.mode }.distinct()
+    return when {
+        modes.isEmpty() -> null
+        modes.size == 1 -> modes.first()
+        else -> Mode.TEAM
+    }
+}
+
+/** Teks dengan mention ter-highlight buat bubble chat. */
+fun mentionAnnotated(
+    text: String, highlight: Color, highlightBg: Color,
+): AnnotatedString = buildAnnotatedString {
+    append(text)
+    for (m in MENTION_REGEX.findAll(text)) {
+        addStyle(
+            SpanStyle(color = highlight, background = highlightBg, fontWeight = FontWeight.Bold),
+            m.range.first, m.range.last + 1,
+        )
+    }
+}
+
+/** Highlight mention langsung di draft composer (visual transformation). */
+class MentionVisualTransformation : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val styled = mentionAnnotated(
+            text.text, EmberLight, Ember.copy(alpha = 0.22f),
+        )
+        return TransformedText(styled, OffsetMapping.Identity)
+    }
+}
 
 data class Step(val who: String, val text: String, val time: String)
 
@@ -761,6 +926,35 @@ class AppState(private val context: Context) {
     val ocPermissions = mutableStateListOf<OcPermission>()
     var ocActiveSessionId by mutableStateOf<String?>(null)
     @Volatile var ocPolling = false
+
+    // Diff asli gateway (v1.8.8)
+    val gwDiffs = mutableStateListOf<GwDiff>()
+    var diffsBusy by mutableStateOf(false)
+    var diffsError by mutableStateOf("")
+    fun loadDiffs() {
+        if (!gatewayHasToken || diffsBusy) return
+        diffsBusy = true
+        bg {
+            try {
+                val list = gwClient().diffs()
+                main.post { gwDiffs.clear(); gwDiffs.addAll(list); diffsError = ""; diffsBusy = false }
+            } catch (e: Exception) {
+                main.post { diffsError = e.message ?: "gagal memuat diff gateway"; diffsBusy = false }
+            }
+        }
+    }
+    fun decideGwDiff(taskId: String, decision: String) {
+        if (diffsBusy) return
+        diffsBusy = true; diffsError = ""
+        bg {
+            try {
+                gwClient().decideDiff(taskId, decision)
+                main.post { diffsBusy = false; loadDiffs() }
+            } catch (e: Exception) {
+                main.post { diffsError = "Keputusan gagal terkirim: " + (e.message ?: "gateway tidak menjawab"); diffsBusy = false }
+            }
+        }
+    }
 
     // diff demo (keputusan dicatat lokal)
     var diffDecision by mutableStateOf(prefs.getString("diff_decision", null))
@@ -1337,6 +1531,15 @@ class AppState(private val context: Context) {
         val prompt = draft.trim()
         val image = pendingImage
         if (prompt.isEmpty() && image == null) return
+        // Mention @ (v1.8.8): routing nyata lewat mode/lane existing.
+        // Satu lane disebut = tugas ke lane itu; @tim/@semua atau
+        // beberapa lane = Tim penuh. @kumi saja = visual, mode tetap.
+        val routed = mentionRouteMode(prompt)
+        if (routed != null && routed != mode) {
+            val handles = mentionsIn(prompt).joinToString(" ") { "@" + it.handle }
+            laneNote = "Mention $handles — tugas diarahkan ke ${modeShort(routed)}."
+            mode = routed
+        }
         if (image != null) {
             // Foto hanya jalur gateway ke Muse (ketua). Lane anggota
             // langsung + demo/direct tidak memegang file-nya — tolak
@@ -1346,7 +1549,7 @@ class AppState(private val context: Context) {
                 return
             }
             if (mode == Mode.JCODE || mode == Mode.OPENCODE) {
-                attachNote = "Foto hanya bisa ke Tim penuh / Muse aja (ketua yang melihat gambar, lalu bisa delegasikan ke anggota). Ganti mode di atas, foto tetap terlampir."
+                attachNote = "Foto hanya bisa ke Tim penuh / Muse aja (ketua yang melihat gambar, lalu bisa delegasikan ke anggota). Mention/mode lane anggota tidak bisa menerima foto — ganti ke @Muse/@tim, foto tetap terlampir."
                 return
             }
         }
@@ -2295,6 +2498,15 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false, openSessionsTab: Bo
                         selected = state.screen == s,
                         onClick = { state.screen = s },
                         icon = {
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (state.screen == s) 1.14f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                                label = "navIconScale",
+                            )
+                            Box(Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
                             // Badge titik di tab Pairing kalau update tersedia.
                             if (s == Screen.PAIRING && state.updState == "ada") {
                                 BadgedBox(badge = { Badge(containerColor = EmberLight) }) {
@@ -2308,6 +2520,7 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false, openSessionsTab: Bo
                                     painterResource(s.icon), contentDescription = s.label,
                                     modifier = Modifier.size(22.dp),
                                 )
+                            }
                             }
                         },
                         label = { Text(s.label, fontSize = 11.sp) },
@@ -2347,8 +2560,27 @@ fun KrumApp(state: AppState, openUpdateTab: Boolean = false, openSessionsTab: Bo
                     }
                 }
             }
-            Box(Modifier.fillMaxSize()) {
-                when (state.screen) {
+            // Transisi layar/tab v1.8.8: geser arah urutan tab + fade,
+            // spring halus; reduce-motion = fade singkat saja.
+            val reduceMotion = rememberReduceMotion()
+            AnimatedContent(
+                targetState = state.screen,
+                transitionSpec = {
+                    if (reduceMotion) {
+                        fadeIn(tween(90)) togetherWith fadeOut(tween(90))
+                    } else {
+                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (slideInHorizontally(
+                            spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
+                        ) { w -> dir * w / 5 } + fadeIn(tween(180))) togetherWith
+                            (slideOutHorizontally(
+                                spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
+                            ) { w -> -dir * w / 7 } + fadeOut(tween(140)))
+                    }
+                },
+                label = "screenTransition",
+            ) { screen ->
+                when (screen) {
                     Screen.TEAM -> TeamScreen(state)
                     Screen.TASK -> TaskScreen(state) {
                         photoPicker.launch(
@@ -2464,7 +2696,7 @@ fun SuggestionChip(text: String, onClick: () -> Unit) {
     Surface(
         color = Surface1, shape = RoundedCornerShape(50),
         border = BorderStroke(1.dp, Border),
-        modifier = Modifier.clickable { onClick() },
+        modifier = Modifier.pressClickable { onClick() },
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -2702,7 +2934,7 @@ fun TeamScreen(state: AppState) {
                         )
                     }
                 }
-                AgentBlob("kumi", 52.dp)
+                AgentBlob("kumi", 52.dp, interactive = true, label = "Kumi · maskot Krum")
                 }
             }
         }
@@ -3208,6 +3440,8 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
     var copiedKey by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var composerFocused by remember { mutableStateOf(false) }
+    // Key item chat yang sudah pernah tampil: stagger hanya sekali.
+    val seenChatKeys = remember { mutableSetOf<String>() }
     var tick by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.running) {
         while (state.running) { tick = System.currentTimeMillis(); delay(1000) }
@@ -3275,9 +3509,11 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
         ) {
             Box {
                 if (state.mode == Mode.TEAM) {
-                    TeamBlob(50.dp, working = laneRun)
+                    TeamBlob(50.dp, working = laneRun, interactive = true,
+                        label = "Tim Krum · Muse ketua")
                 } else {
-                    AgentBlob(member.id, 50.dp, working = laneRun)
+                    AgentBlob(member.id, 50.dp, working = laneRun, interactive = true,
+                        label = "${member.name} · ${member.role}")
                 }
                 Box(
                     Modifier.size(12.dp).clip(CircleShape)
@@ -3358,10 +3594,15 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
             for (m in Mode.entries) {
                 val sel = state.mode == m
                 val mm = modeMember(m)
+                val pillBg by animateColorAsState(
+                    targetValue = if (sel) Ember else Color.Transparent,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "modePillBg",
+                )
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(50))
-                        .background(if (sel) Ember else Color.Transparent)
-                        .clickable { state.mode = m }
+                        .background(pillBg)
+                        .pressClickable { state.mode = m }
                         .padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
@@ -3426,8 +3667,10 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    if (state.mode == Mode.TEAM) TeamBlob(104.dp)
-                    else AgentBlob(member.id, 104.dp)
+                    if (state.mode == Mode.TEAM) TeamBlob(104.dp, interactive = true,
+                        label = "Tim Krum · Muse ketua")
+                    else AgentBlob(member.id, 104.dp, interactive = true,
+                        label = "${member.name} · ${member.role}")
                     Spacer(Modifier.height(14.dp))
                     Text("Chat ${modeShort(state.mode)} masih kosong", color = Fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
@@ -3454,7 +3697,8 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(rows, key = { it.key }) { row ->
+                    itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                      ChatItemEnter(row.key, index, animate = seenChatKeys.add(row.key)) {
                         when (row.kind) {
                             "user" -> UserBubble(state, row.task)
                             "activity" -> ActivityChipRow(row, expanded.contains(row.key)) {
@@ -3473,6 +3717,7 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                                 onRetry = { state.retryTask(row.task) },
                             )
                         }
+                      }
                     }
                     if (laneRun) {
                         item(key = "working") {
@@ -3633,6 +3878,111 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                 Text(state.attachNote, color = Amber, fontSize = 11.sp, lineHeight = 14.sp,
                     modifier = Modifier.padding(bottom = 6.dp))
             }
+            // Mention @ v1.8.8: ketik @ -> daftar anggota+ketua;
+            // pilih = sisip @nama (routing lane saat kirim, lihat
+            // AppState.send). Chip mention aktif bisa ditap buat cabut.
+            val mentionQuery = mentionQueryAtEnd(state.draft)
+            val mentionOptions = if (mentionQuery == null) emptyList()
+                else MENTION_TARGETS.filter {
+                    it.handle.startsWith(mentionQuery.lowercase()) ||
+                        it.label.lowercase().startsWith(mentionQuery.lowercase())
+                }
+            AnimatedVisibility(
+                visible = mentionOptions.isNotEmpty(),
+                enter = expandVertically(
+                    spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
+                ) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+            ) {
+                Surface(
+                    color = Surface1, shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, EmberLight.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                ) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text(
+                            "Mention — tugas diarahkan ke lane-nya",
+                            color = Faint, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                        for (target in mentionOptions) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .pressClickable {
+                                        val q = mentionQuery ?: ""
+                                        state.draft = state.draft.dropLast(q.length + 1) +
+                                            "@" + target.handle + " "
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (target.blobId == "tim") TeamBlob(34.dp)
+                                else AgentBlob(target.blobId, 34.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "@${target.handle}", color = EmberLight,
+                                        fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(target.role, color = Muted, fontSize = 11.sp)
+                                }
+                                Text(
+                                    when (target.mode) {
+                                        Mode.TEAM -> "→ Tim penuh"
+                                        Mode.CLAUDE -> "→ lane Muse"
+                                        Mode.JCODE -> "→ lane jcode"
+                                        Mode.OPENCODE -> "→ lane opencode"
+                                        null -> "visual"
+                                    },
+                                    color = Faint, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            val activeMentions = mentionsIn(state.draft)
+            if (activeMentions.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val route = mentionRouteMode(state.draft)
+                    Text(
+                        if (route != null) "Kirim ke ${modeShort(route)}:"
+                        else "Mention visual:",
+                        color = Faint, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    )
+                    for (target in activeMentions) {
+                        Surface(
+                            color = Ember.copy(alpha = 0.16f), shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, EmberLight.copy(alpha = 0.55f)),
+                            modifier = Modifier.pressClickable {
+                                state.draft = state.draft
+                                    .replace(Regex("(?i)@${target.handle}\\b ?"), "")
+                            },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "@${target.handle}", color = EmberLight,
+                                    fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    painterResource(R.drawable.ic_close),
+                                    "Cabut mention @${target.handle}",
+                                    tint = EmberLight, modifier = Modifier.size(11.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             Surface(
                 color = Surface2, shape = RoundedCornerShape(26.dp),
                 border = BorderStroke(1.dp, if (composerFocused) EmberLight else Border),
@@ -3643,6 +3993,7 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                     BasicTextField(
                         value = state.draft,
                         onValueChange = { state.draft = it },
+                        visualTransformation = remember { MentionVisualTransformation() },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp, max = 132.dp)
                             .onFocusChanged { composerFocused = it.isFocused },
                         textStyle = TextStyle(color = Fg, fontSize = 15.sp, lineHeight = 21.sp),
@@ -3655,8 +4006,8 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                                         when {
                                             state.pendingImage != null -> "Tambah caption (opsional)…"
                                             laneRun -> "Antrekan perintah berikutnya ke lane ini…"
-                                            state.mode == Mode.TEAM -> "Perintah buat tim…"
-                                            else -> "Perintah buat ${member.name}…"
+                                            state.mode == Mode.TEAM -> "Perintah buat tim… (@ buat mention)"
+                                            else -> "Perintah buat ${member.name}… (@ buat mention)"
                                         },
                                         color = Faint, fontSize = 15.sp,
                                     )
@@ -3700,7 +4051,7 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                             Surface(
                                 color = Red.copy(alpha = 0.16f), shape = RoundedCornerShape(50),
                                 border = BorderStroke(1.dp, Red.copy(alpha = 0.5f)),
-                                modifier = Modifier.clickable { state.stopLane(state.mode) },
+                                modifier = Modifier.pressClickable { state.stopLane(state.mode) },
                             ) {
                                 Row(
                                     Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
@@ -3718,7 +4069,7 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                         Box(
                             Modifier.size(40.dp).clip(CircleShape)
                                 .background(if (state.pendingImage != null) Ember.copy(alpha = 0.25f) else Surface3)
-                                .clickable { onPickPhoto() },
+                                .pressClickable { onPickPhoto() },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -3733,7 +4084,7 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
                         Box(
                             Modifier.size(40.dp).clip(CircleShape)
                                 .background(if (canSend) Ember else Surface3)
-                                .clickable(enabled = canSend) { state.send() },
+                                .pressClickable(enabled = canSend) { state.send() },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -3769,7 +4120,8 @@ private fun UserBubble(state: AppState, t: TaskItem) {
                         Spacer(Modifier.height(6.dp))
                     }
                     Text(
-                        t.prompt, color = OnEmber, fontSize = 14.sp, lineHeight = 19.sp,
+                        mentionAnnotated(t.prompt, Color(0xFFFFE3C2), OnEmber.copy(alpha = 0.28f)),
+                        color = OnEmber, fontSize = 14.sp, lineHeight = 19.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
@@ -3826,7 +4178,11 @@ private fun AgentBubble(row: ChatRow) {
                 border = BorderStroke(1.dp, Border),
             ) {
                 Text(
-                    s.text.removePrefix("Hasil: "), color = Fg, fontSize = 14.sp, lineHeight = 20.sp,
+                    mentionAnnotated(
+                        s.text.removePrefix("Hasil: "),
+                        EmberLight, Ember.copy(alpha = 0.22f),
+                    ),
+                    color = Fg, fontSize = 14.sp, lineHeight = 20.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
@@ -3885,14 +4241,28 @@ private fun ActivityChipRow(row: ChatRow, expanded: Boolean, onToggle: () -> Uni
                     modifier = Modifier.weight(1f),
                 )
                 if (running) { PulseDot(Amber, 6); Spacer(Modifier.width(6.dp)) }
+                val chevRot by animateFloatAsState(
+                    targetValue = if (expanded) 90f else 0f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "traceChevron",
+                )
                 Icon(
-                    painterResource(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron),
+                    painterResource(R.drawable.ic_chevron),
                     if (expanded) "Tutup trace" else "Lihat trace",
-                    tint = Faint, modifier = Modifier.size(14.dp),
+                    tint = Faint,
+                    modifier = Modifier.size(14.dp)
+                        .graphicsLayer { rotationZ = chevRot },
                 )
             }
         }
-        if (expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(
+                spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
+            ) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+        ) {
+          Column {
             Spacer(Modifier.height(4.dp))
             Surface(
                 color = Surface1, shape = RoundedCornerShape(14.dp),
@@ -3928,6 +4298,7 @@ private fun ActivityChipRow(row: ChatRow, expanded: Boolean, onToggle: () -> Uni
                     }
                 }
             }
+          }
         }
     }
 }
@@ -4012,11 +4383,29 @@ private fun CheckpointCard(state: AppState, t: TaskItem) {
                 Spacer(Modifier.width(6.dp))
                 Text(if (expanded) "Tutup riwayat" else "Riwayat",
                     color = EmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                val cpChevRot by animateFloatAsState(
+                    targetValue = if (expanded) 180f else 0f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "checkpointChevron",
+                )
                 Icon(painterResource(R.drawable.ic_chevron_down),
                     if (expanded) "Tutup riwayat checkpoint" else "Buka riwayat checkpoint",
-                    tint = EmberLight, modifier = Modifier.size(15.dp))
+                    tint = EmberLight,
+                    modifier = Modifier.size(15.dp)
+                        .graphicsLayer { rotationZ = cpChevRot })
             }
-            if (!expanded) {
+            AnimatedContent(
+                targetState = expanded,
+                transitionSpec = {
+                    (expandVertically(
+                        spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
+                    ) + fadeIn(tween(160))) togetherWith
+                        (shrinkVertically(tween(160)) + fadeOut(tween(120)))
+                },
+                label = "checkpointExpand",
+            ) { isExpanded ->
+              Column {
+            if (!isExpanded) {
                 // Ringkas: perintah + langkah terakhir, satu baris.
                 val last = t.steps.lastOrNull()
                 Text(
@@ -4059,6 +4448,8 @@ private fun CheckpointCard(state: AppState, t: TaskItem) {
                     else "Lanjutkan = agent verifikasi ringkasan di atas dulu, bukan asal jalan. Batalkan = tutup checkpoint ini.",
                     color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
                 )
+            }
+              }
             }
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4474,10 +4865,78 @@ fun DiffScreen(state: AppState) {
     var showDemo by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Diff / Approve", "Review perubahan dari tim sebelum diterima")
-        if (state.ocPermissions.isNotEmpty() || state.ocDiff.isNotEmpty()) {
+        LaunchedEffect(Unit) { state.loadDiffs() }
+        if (state.gwDiffs.isNotEmpty()) {
+            DemoBanner("Diff di bawah ASLI dari gateway. Approve/reject tercatat dan diteruskan ke Muse ketua sebagai tugas lanjutan.")
+        } else if (state.ocPermissions.isNotEmpty() || state.ocDiff.isNotEmpty()) {
             DemoBanner("Bagian opencode di bawah ASLI dari server. Approval izin dikirim beneran ke server (sekali / tolak).")
         } else {
-            DemoBanner("Belum ada diff/izin asli. Hasil tugas gateway berupa teks + laporan di tab Tugas — diff terstruktur dari gateway belum ada, jadi approve di sini hanya untuk izin opencode direct.")
+            DemoBanner("Belum ada diff asli. Tugas tim yang mengubah file sekarang wajib menyertakan diff asli — begitu selesai, diff-nya muncul di sini buat kamu approve/reject.")
+        }
+        if (state.diffsError.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(state.diffsError, color = Red, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (state.diffsBusy) "Memuat diff…" else "Muat ulang diff",
+            color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp).clickable { state.loadDiffs() }.padding(vertical = 6.dp),
+        )
+        // Diff asli gateway per tugas + approve/reject beneran.
+        for (d in state.gwDiffs) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Surface1),
+                border = BorderStroke(1.dp, if (d.decision == null) Amber.copy(alpha = 0.45f) else Border),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_diff), null, tint = Accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(d.prompt.ifBlank { "Tugas tim" }, color = Fg, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Chip("+${d.additions}", Green); Spacer(Modifier.width(4.dp)); Chip("-${d.deletions}", Red)
+                    }
+                    Text("Diff ASLI gateway · lane ${d.lane} · ${d.files.size} file", color = Faint, fontSize = 10.sp)
+                    for (df in d.files) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(df.path, color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Chip(df.status, Muted); Spacer(Modifier.width(4.dp))
+                            Chip("+${df.additions}", Green); Spacer(Modifier.width(4.dp)); Chip("-${df.deletions}", Red)
+                        }
+                        if (df.patch.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D0A08))
+                                    .horizontalScroll(rememberScrollState()).padding(10.dp)
+                            ) {
+                                Column {
+                                    for (line in df.patch.lines().take(300)) {
+                                        val color = when {
+                                            line.startsWith("+") && !line.startsWith("+++") -> Green
+                                            line.startsWith("-") && !line.startsWith("---") -> Red
+                                            line.startsWith("@@") -> Accent
+                                            else -> Muted
+                                        }
+                                        Text(line.ifBlank { " " }, color = color, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    when (d.decision) {
+                        "approve" -> Text("Di-approve — keputusan diteruskan ke Muse ketua.", color = Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        "reject" -> Text("Di-reject — tim diminta revisi, perubahan tidak diterima.", color = Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        else -> ConfirmationActions(
+                            approveLabel = "Approve", denyLabel = "Reject",
+                            onApprove = { state.decideGwDiff(d.taskId, "approve") },
+                            onDeny = { state.decideGwDiff(d.taskId, "reject") },
+                        )
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         // Izin asli yang menunggu keputusan (approval card beneran).
@@ -4904,6 +5363,7 @@ fun PairingScreen(state: AppState) {
                 Text(
                     "Krum v${state.currentVersionName} (code ${state.currentVersionCode}) · com.azerostudio.krum\n" +
                         "Tim: Muse ketua + jcode + opencode anggota, semua lane asli via krum-gateway (HTTPS + token).\n" +
+                        "Yang baru v1.8.8 (draft): animasi smooth+interaktif (transisi spring, item chat stagger, press scale, blob tap=squash+label, panel checkpoint/trace expand animasi, reduce-motion dihormati), mention @ di composer (ketik @ pilih Muse/jcode/opencode/Kumi/tim — tugas diarahkan ke lane-nya, highlight di draft + bubble), logo launcher squircle glossy orange-obsidian monogram K + knob Kumi, diff terstruktur gateway di tab Diff.\n" +
                         "Token tersimpan terenkripsi di HP ini (Android Keystore), tidak ditampilkan ulang, dan hanya dikirim sebagai basic-auth ke alamat server yang kamu isi. Transport http polos tidak terenkripsi — pakai Tailscale/tunnel/https.",
                     color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
                 )
