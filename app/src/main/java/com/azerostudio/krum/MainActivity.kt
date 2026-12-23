@@ -275,6 +275,13 @@ data class TaskItem(
     var convId: String = "",
     /** Stop ditekan sebelum id tugas gateway balik: batalkan begitu dapat id. */
     var cancelRequested: Boolean = false,
+    /** Checkpoint v1.8.5: stempel + fase checkpoint gateway terakhir. */
+    var checkpointAt: Long = 0,
+    var checkpointPhase: String = "",
+    /** Error terakhir (gateway/jaringan) buat kartu checkpoint. */
+    var lastError: String = "",
+    /** Kartu checkpoint sudah ditutup owner. */
+    var checkpointDismissed: Boolean = false,
 )
 
 /** Foto terpilih yang sudah disiapkan buat kirim. */
@@ -1375,6 +1382,70 @@ class AppState(private val context: Context) {
         dispatch(m, t.prompt)
     }
 
+    /** Aksi kartu checkpoint v1.8.5: continue = lanjut dari ringkasan
+     *  checkpoint gateway (agent verifikasi dulu), retry = ulangi dari
+     *  awal, cancel = batalkan tugas lane ini. Gateway menolak dobel
+     *  (409) — error tampil jujur. Sesi percakapan lane dipertahankan. */
+    fun checkpointAction(task: TaskItem, action: String) {
+        val gwId = task.sessionId
+        val m = Mode.entries.firstOrNull { it.label == task.mode } ?: Mode.TEAM
+        val idx = laneIdx(m)
+        if (gwId.isNullOrBlank() || !gatewayHasToken) {
+            if (action == "cancel") { task.checkpointDismissed = true; saveTasks() }
+            else retryTask(task)
+            return
+        }
+        if (laneRunning[idx] && action != "cancel") return
+        bg {
+            try {
+                val gw = gwClient().resumeTask(gwId, action)
+                main.post {
+                    if (action == "cancel") {
+                        task.cancelRequested = true
+                        task.status = "dibatalkan"
+                        task.checkpointPhase = "dibatalkan"
+                        task.checkpointDismissed = true
+                        task.steps.add(Step(MEMBERS[idx].name,
+                            "Dibatalkan dari checkpoint. Hasil yang datang belakangan diabaikan gateway.", now()))
+                        memberStatus[idx] = "siap"; setLaneRunning(idx, false)
+                        saveTasks(); maybeSendQueued(); checkGateway(silent = true)
+                    } else {
+                        task.checkpointDismissed = true
+                        val shown = if (action == "continue")
+                            "Lanjutkan dari checkpoint: " + task.prompt else task.prompt
+                        val next = TaskItem(
+                            System.currentTimeMillis(), shown, task.mode,
+                            "jalan (asli)", System.currentTimeMillis(),
+                            real = true, sessionId = gw.id, convId = task.convId,
+                        )
+                        next.checkpointPhase = gw.checkpoint.phase
+                        next.steps.add(Step(MEMBERS[idx].name,
+                            if (action == "continue")
+                                "Melanjutkan dari checkpoint — agent verifikasi ringkasan perubahan dulu sebelum lanjut…"
+                            else "Mengulangi perintah dari awal…", now()))
+                        tasks.add(0, next)
+                        setLaneRunning(idx, true); memberStatus[idx] = "kerja"
+                        saveTasks()
+                        bg { pollGateway(next, gw.id, idx) }
+                    }
+                }
+            } catch (e: Exception) {
+                main.post {
+                    val msg = e.message ?: "gateway tidak menjawab"
+                    task.lastError = if (msg.contains("404") || msg.contains("route tidak ada"))
+                        "Gateway belum mendukung resume checkpoint (perlu gateway v1.8.5). " + msg else msg
+                    task.steps.add(Step(MEMBERS[idx].name,
+                        "Aksi checkpoint gagal: " + task.lastError, now()))
+                    saveTasks()
+                }
+            }
+        }
+    }
+
+    fun dismissCheckpoint(task: TaskItem) {
+        task.checkpointDismissed = true; saveTasks()
+    }
+
     /** Buka sesi gateway jadi chat (v1.8.4): GET /session/{id} semua
      *  tugas percakapan lane itu; id tugas lama juga diterima gateway. */
     fun openGwSession(id: String) {
@@ -1403,10 +1474,14 @@ class AppState(private val context: Context) {
                             real = true, sessionId = gw.id, convId = conv,
                         )
                         task.convId = conv
+                        task.checkpointAt = gw.checkpoint.updatedAt
+                        task.checkpointPhase = gw.checkpoint.phase
+                        task.lastError = gw.error ?: gw.checkpoint.lastError ?: ""
                         if (task.status != "dibatalkan") {
                             task.status = when (gw.status) {
                                 "done" -> "selesai (asli)"; "failed" -> "gagal (asli)"
                                 "cancelled" -> "dibatalkan"
+                                "interrupted" -> "terputus (checkpoint)"
                                 "queued" -> "jalan (antre di lane ${laneName(laneIdx(m))})"
                                 else -> "jalan (asli)"
                             }
@@ -1617,6 +1692,7 @@ class AppState(private val context: Context) {
                     // tugas mungkin masih jalan di gateway, bukan gagal.
                     main.post {
                         gwState = "gagal"; gwError = lastError
+                        task.lastError = lastError; task.checkpointPhase = "menunggu koneksi"
                         task.status = "masih jalan di gateway"
                         task.steps.add(Step(MEMBERS[memberIdx].name,
                             "Belum bisa nyambung lagi setelah dicoba berulang kali. " +
@@ -1636,6 +1712,11 @@ class AppState(private val context: Context) {
             }
             val snap = gw
             main.post {
+                task.checkpointAt = if (snap.checkpoint.updatedAt > 0)
+                    snap.checkpoint.updatedAt else System.currentTimeMillis()
+                if (snap.checkpoint.phase.isNotBlank())
+                    task.checkpointPhase = snap.checkpoint.phase
+                task.lastError = snap.error ?: snap.checkpoint.lastError ?: task.lastError
                 if (snap.status == "running" || snap.status == "queued") {
                     if (task.status != "menunggu koneksi" && task.status != "dibatalkan") {
                         task.status = if (snap.status == "queued")
@@ -1658,6 +1739,7 @@ class AppState(private val context: Context) {
                     if (!same) {
                         task.steps.clear()
                         task.steps.addAll(mapped)
+                        saveTasks() // checkpoint lokal ikut tiap fase baru
                     }
                 }
             }
@@ -1667,8 +1749,13 @@ class AppState(private val context: Context) {
                         "done" -> "selesai (asli)"
                         "failed" -> "gagal (asli)"
                         "cancelled" -> "dibatalkan"
+                        "interrupted" -> "terputus (checkpoint)"
                         else -> "masih jalan di gateway"
                     }
+                    if (gw.status == "done") task.checkpointDismissed = true
+                    task.lastError = gw.error ?: gw.checkpoint.lastError ?: task.lastError
+                    if (gw.checkpoint.phase.isNotBlank())
+                        task.checkpointPhase = gw.checkpoint.phase
                     memberStatus[memberIdx] = "siap"; setLaneRunning(memberIdx, false); saveTasks(); maybeSendQueued()
                 }
                 checkGateway()
@@ -1784,6 +1871,8 @@ class AppState(private val context: Context) {
                 o.put("status", t.status); o.put("createdAt", t.createdAt)
                 o.put("real", t.real); o.put("sessionId", t.sessionId ?: "")
                 o.put("hasImage", t.hasImage); o.put("convId", t.convId)
+                o.put("checkpointAt", t.checkpointAt); o.put("checkpointPhase", t.checkpointPhase)
+                o.put("lastError", t.lastError); o.put("checkpointDismissed", t.checkpointDismissed)
                 val steps = JSONArray()
                 for (s in t.steps) {
                     val so = JSONObject()
@@ -1810,6 +1899,10 @@ class AppState(private val context: Context) {
                     real = o.optBoolean("real", false),
                     sessionId = o.optString("sessionId").takeIf { it.isNotBlank() },
                     hasImage = o.optBoolean("hasImage", false), convId = o.optString("convId", ""),
+                    checkpointAt = o.optLong("checkpointAt", 0),
+                    checkpointPhase = o.optString("checkpointPhase"),
+                    lastError = o.optString("lastError"),
+                    checkpointDismissed = o.optBoolean("checkpointDismissed", false),
                 )
                 val steps = o.optJSONArray("steps")
                 if (steps != null) {
@@ -3144,6 +3237,16 @@ fun TaskScreen(state: AppState, onPickPhoto: () -> Unit) {
             }
         }
 
+        // Kartu checkpoint v1.8.5: progres + error terakhir + ringkasan
+        // sebelum lanjut, aksi Lanjutkan/Ulangi/Batalkan (usulan owner).
+        val cpTask = ordered.lastOrNull {
+            it.real && !it.sessionId.isNullOrBlank() && !it.checkpointDismissed &&
+                (it.status.startsWith("jalan") || it.status.startsWith("gagal") ||
+                    it.status.startsWith("terputus") || it.status == "masih jalan di gateway" ||
+                    it.status == "menunggu koneksi")
+        }
+        if (cpTask != null) CheckpointCard(state, cpTask)
+
         // Prompt Input (pola AI Elements): suggestion chips saat draft
         // kosong, antrean (queue) di atas composer, composer floating
         // tumbuh multiline, kirim bundar panah-atas / jam-antre, stop
@@ -3550,6 +3653,87 @@ private fun TaskFooter(t: TaskItem, copied: Boolean, onCopy: () -> Unit, onRetry
     }
 }
 
+
+/** Kartu checkpoint & pemulihan sesi (v1.8.5): progres fase terakhir,
+ *  error terakhir, ringkasan langkah terakhir buat owner nilai
+ *  SEBELUM lanjut. Aksi: Lanjutkan dari checkpoint (agent verifikasi
+ *  ringkasan dulu) / Ulangi / Batalkan. Tanpa auto-merge/rilis. */
+@Composable
+private fun CheckpointCard(state: AppState, t: TaskItem) {
+    val runningTask = t.status.startsWith("jalan") || t.status == "menunggu koneksi"
+    val phase = t.checkpointPhase.ifBlank {
+        when {
+            runningTask -> "kerja"; t.status.startsWith("gagal") -> "gagal"
+            t.status.startsWith("terputus") -> "terputus"; else -> t.status
+        }
+    }
+    Surface(
+        color = Surface1, shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, if (runningTask) Amber.copy(alpha = 0.45f) else EmberLight.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_clock), null, tint = EmberLight, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Checkpoint · $phase", color = Fg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (t.checkpointAt > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date(t.checkpointAt)),
+                        color = Faint, fontSize = 11.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                Text("${t.steps.size} langkah", color = Muted, fontSize = 11.sp)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(t.prompt.replace("\n", " ").take(120), color = Muted, fontSize = 11.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val summary = t.steps.takeLast(3)
+            if (summary.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                for (st in summary) {
+                    Text("• ${st.who}: ${st.text.replace("\n", " ").take(110)}",
+                        color = Faint, fontSize = 11.sp, lineHeight = 14.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (t.lastError.isNotBlank() && !runningTask) {
+                Spacer(Modifier.height(4.dp))
+                Text("Error terakhir: ${t.lastError.take(180)}", color = Red,
+                    fontSize = 11.sp, lineHeight = 14.sp, maxLines = 3,
+                    overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (runningTask || t.status == "masih jalan di gateway") {
+                    Text("Lanjutkan pantau", color = EmberLight, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable {
+                            t.sessionId?.let { state.openGwSession(it) }
+                        }.padding(vertical = 4.dp))
+                } else {
+                    Text("Lanjutkan dari checkpoint", color = EmberLight, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { state.checkpointAction(t, "continue") }
+                            .padding(vertical = 4.dp))
+                    Text("Ulangi", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { state.checkpointAction(t, "retry") }
+                            .padding(vertical = 4.dp))
+                }
+                Text("Batalkan", color = Red, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable {
+                        if (runningTask) state.checkpointAction(t, "cancel")
+                        else state.dismissCheckpoint(t)
+                    }.padding(vertical = 4.dp))
+            }
+            Text(
+                if (runningTask) "Progres tersimpan tiap fase — app ditutup pun bisa dilanjutkan."
+                else "Lanjutkan = agent verifikasi ringkasan di atas dulu, bukan asal jalan. Batalkan = tutup checkpoint ini.",
+                color = Faint, fontSize = 10.sp, lineHeight = 13.sp,
+            )
+        }
+    }
+}
 
 // ------------------------------------------------------------------ Sesi
 // Daftar sesi ala sidebar kontak OpenMausBot (pola): avatar lane,
