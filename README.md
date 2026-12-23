@@ -13,8 +13,9 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
-"> **Status v1.8.8: DRAFT, belum rilis** (versionCode 17; jangan
-> push/rilis tanpa perintah owner) — tiga upgrade owner:
+"> **Status v1.8.9: dirilis** (versionCode 18, atas perintah owner
+> "gas update"; slot v1.8.8 terpakai rilis Diff/Approve asli) —
+> tiga upgrade owner:
 > (1) **animasi smooth + interaktif**: transisi layar/tab spring+fade
 > searah urutan tab, item chat masuk stagger ringan sekali per item,
 > tombol/chip/pill press scale, blob agent interaktif (tap = squash
@@ -42,10 +43,9 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 > vector (selain legacy PNG), preview
 > `docs/branding/krum-v1.8.8-logo-preview.png` (sumber SVG di
 > sebelahnya) sudah dirender sharp dan dilihat, termasuk 48/24/16px.
-> Basis v1.8.7 avatar blob + diff terstruktur gateway v1.8.8 yang
-> sudah ada di folder ini dipertahankan; identitas orange/obsidian,
-> signing stabil, attachment foto tidak berubah. Belum dites di HP
-> fisik, belum di-build APK.
+> Basis v1.8.8 (avatar blob v1.8.7 + diff terstruktur gateway)
+> dipertahankan; identitas orange/obsidian, signing stabil,
+> attachment foto tidak berubah. Belum dites di HP fisik.
 >
 > **Status v1.8.7: dirilis** (tag v1.8.7, versionCode 16, atas
 > perintah owner — avatar blob per agent yang sempat belum jadi
