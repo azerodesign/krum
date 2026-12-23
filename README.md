@@ -13,6 +13,19 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ![Brand preview Krum v1.7.0](docs/branding/krum-v1.7.0-brand-preview.png)
 
+> **Status v1.8.5: Checkpoint & pemulihan otomatis sesi agent** —
+> usulan tim (spec jcode) yang diapprove owner ("approve gas"),
+> melengkapi checkpoint v1.8.4: tiap fase tugas jadi checkpoint
+> terstruktur persisten (gateway + app: fase, stempel, langkah +
+> error terakhir). Kartu checkpoint di chat menampilkan progres +
+> error terakhir + ringkasan langkah terakhir buat dinilai sebelum
+> lanjut, dengan aksi **Lanjutkan dari checkpoint** (agent wajib
+> verifikasi ringkasan perubahan terhadap keadaan nyata dulu),
+> **Ulangi**, dan **Batalkan** (`POST /task/:id/resume`, anti dobel
+> 409 kalau tugas/lanjutannya masih jalan, sesi per lane
+> dipertahankan). Checkpoint aman saja: tanpa auto-merge/rilis
+> publik. Signing stabil, updater, attachment foto tidak berubah.
+>
 > **Status v1.8.4: dirilis** — sesi + antrean **per lane** terpisah
 > (keluhan owner: chat jcode ikut antre saat Muse kerja): status
 > kerja, antrean lokal, dan sesi percakapan per lane/mode (Tim/Muse
@@ -70,7 +83,6 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 > `/proposals` + `/dev/*` sekaligus.
 >
 > **Status v1.8.1: fix crash v1.8.0 (app tidak bisa dibuka)** —
-> APK v1.8.0 dibangun manual dan kehilangan resource non-class
 > library (`META-INF/services` coroutines `MainDispatcherFactory`
 > + `kotlin_builtins`) yang biasanya ikutkan Gradle; Compose
 > butuh `Dispatchers.Main` saat startup jadi langsung crash.
@@ -109,7 +121,7 @@ di atas hitam obsidian. Maskot pendukungnya **Kumi** yang memimpin kru-nya.
 
 ## Download
 
-APK v1.8.4 (sesi + antrean per lane, Stop per lane, Sesi baru per lane, delegasi wajib ketua): **[krum-v1.8.4.apk](https://github.com/azerodesign/krum/releases/download/v1.8.4/krum-v1.8.4.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
+APK v1.8.5 (checkpoint & pemulihan sesi: kartu progres + error terakhir, Lanjutkan dari checkpoint/Ulangi/Batalkan): **[krum-v1.8.5.apk](https://github.com/azerodesign/krum/releases/download/v1.8.5/krum-v1.8.5.apk)** — pengguna v1.5.0+ bisa update dari dalam app (kecuali v1.8.0 yang crash: install manual menimpa APK ini)
 — semua rilis di [halaman Releases](https://github.com/azerodesign/krum/releases).
 MinSdk 26 (Android 8.0+). Ini build debug untuk dicoba, bukan rilis produksi.
 
